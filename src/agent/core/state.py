@@ -1,4 +1,4 @@
-"""Explicit Python-owned workflow state machine and task dependency tracker."""
+"""Explicit Python-owned workflow state machine, dependency tracker, and retry limits."""
 
 from __future__ import annotations
 
@@ -15,7 +15,10 @@ class WorkflowState(StrEnum):
     NEEDS_CLARIFICATION = "NEEDS_CLARIFICATION"
     PLANNING = "PLANNING"
     EXECUTING = "EXECUTING"
+    TASK_REVIEW = "TASK_REVIEW"
+    REWORK = "REWORK"
     NEXT_TASK = "NEXT_TASK"
+    FINAL_REVIEW = "FINAL_REVIEW"
     COMPLETED = "COMPLETED"
     FAILED = "FAILED"
     CANCELLED = "CANCELLED"
@@ -35,12 +38,14 @@ ALLOWED_TRANSITIONS: dict[WorkflowState, set[WorkflowState]] = {
     WorkflowState.UNDERSTANDING: {
         WorkflowState.PLANNING,
         WorkflowState.NEEDS_CLARIFICATION,
+        WorkflowState.COMPLETED,
         WorkflowState.FAILED,
         WorkflowState.CANCELLED,
     },
     WorkflowState.NEEDS_CLARIFICATION: {
         WorkflowState.UNDERSTANDING,
         WorkflowState.PLANNING,
+        WorkflowState.COMPLETED,
         WorkflowState.CANCELLED,
     },
     WorkflowState.PLANNING: {
@@ -51,15 +56,34 @@ ALLOWED_TRANSITIONS: dict[WorkflowState, set[WorkflowState]] = {
         WorkflowState.CANCELLED,
     },
     WorkflowState.EXECUTING: {
+        WorkflowState.TASK_REVIEW,
         WorkflowState.NEXT_TASK,
         WorkflowState.COMPLETED,
         WorkflowState.FAILED,
         WorkflowState.CANCELLED,
     },
+    WorkflowState.TASK_REVIEW: {
+        WorkflowState.REWORK,
+        WorkflowState.NEXT_TASK,
+        WorkflowState.FAILED,
+        WorkflowState.CANCELLED,
+    },
+    WorkflowState.REWORK: {
+        WorkflowState.TASK_REVIEW,
+        WorkflowState.FAILED,
+        WorkflowState.CANCELLED,
+    },
     WorkflowState.NEXT_TASK: {
         WorkflowState.EXECUTING,
+        WorkflowState.FINAL_REVIEW,
         WorkflowState.COMPLETED,
         WorkflowState.FAILED,
+    },
+    WorkflowState.FINAL_REVIEW: {
+        WorkflowState.COMPLETED,
+        WorkflowState.PLANNING,
+        WorkflowState.FAILED,
+        WorkflowState.CANCELLED,
     },
     WorkflowState.COMPLETED: set(),
     WorkflowState.FAILED: set(),
@@ -76,29 +100,32 @@ class InvalidPlanError(ValueError):
 
 
 class WorkflowMachine:
-    """Tracks workflow state, task statuses, and dependency resolution."""
+    """Tracks workflow state, task statuses, dependency resolution, and retry counters."""
 
     def __init__(self) -> None:
         self.state: WorkflowState = WorkflowState.IDLE
         self.plan: Plan | None = None
         self.task_statuses: dict[str, TaskStatus] = {}
         self.completed_summaries: dict[str, str] = {}
+        self.task_retries: dict[str, int] = {}
+        self.final_review_retries: int = 0
 
     def transition(self, target: WorkflowState) -> None:
         """Move to target state if allowed by ALLOWED_TRANSITIONS."""
-        allowed = ALLOWED_TRANSITIONS[self.state]
-        if target not in allowed:
+        if target not in ALLOWED_TRANSITIONS[self.state]:
             raise InvalidTransitionError(
                 f"Cannot transition workflow from {self.state} to {target}."
             )
         self.state = target
 
-    def load_plan(self, plan: Plan) -> None:
+    def load_plan(self, plan: Plan, *, preserve_summaries: bool = False) -> None:
         """Validate task IDs/dependencies/acyclic graph and register tasks."""
         _validate_plan_dependencies(plan)
         self.plan = plan
         self.task_statuses = {task.id: TaskStatus.PENDING for task in plan.tasks}
-        self.completed_summaries = {}
+        self.task_retries = {task.id: 0 for task in plan.tasks}
+        if not preserve_summaries:
+            self.completed_summaries = {}
 
     def next_ready_task(self) -> TaskSpec | None:
         """Return the next PENDING task whose dependencies are all COMPLETED."""
@@ -123,6 +150,20 @@ class WorkflowMachine:
 
     def mark_failed(self, task_id: str) -> None:
         self.task_statuses[task_id] = TaskStatus.FAILED
+
+    def can_retry_task(self, task_id: str, limit: int) -> bool:
+        return self.task_retries.get(task_id, 0) < limit
+
+    def record_task_retry(self, task_id: str) -> int:
+        self.task_retries[task_id] = self.task_retries.get(task_id, 0) + 1
+        return self.task_retries[task_id]
+
+    def can_retry_final_review(self, limit: int) -> bool:
+        return self.final_review_retries < limit
+
+    def record_final_review_retry(self) -> int:
+        self.final_review_retries += 1
+        return self.final_review_retries
 
     def all_tasks_completed(self) -> bool:
         return bool(self.task_statuses) and all(

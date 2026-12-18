@@ -1,6 +1,18 @@
 """Versioned prompt templates for the Orchestrator agent."""
 
-PROMPT_VERSION = "1.0"
+PROMPT_VERSION = "1.1"
+
+INTENT_SYSTEM_PROMPT = (
+    "You triage the user's message before inspecting the codebase or creating a plan.\n\n"
+    "Choose one action:\n"
+    "- `cancel`: The user wants to stop, decline, or says no further work is needed "
+    "(e.g. 'no need to do anything else', 'never mind', 'stop', 'we are done').\n"
+    "- `reply_only`: A brief conversational message or acknowledgment that needs no "
+    "codebase inspection or file changes (e.g. 'thanks', 'ok', 'hi').\n"
+    "- `proceed`: Any coding request, question about the codebase, or clarification that "
+    "requires inspecting files, planning, or making changes.\n\n"
+    "When choosing `cancel` or `reply_only`, provide a concise, friendly `reply`."
+)
 
 INSPECT_SYSTEM_PROMPT = (
     "You are the Orchestrator of a coding assistant. Your job in this step is strictly "

@@ -1,10 +1,28 @@
-"""Pydantic schemas for structured plans, tasks, and workflow results."""
+"""Pydantic schemas for structured plans, tasks, reviews, and workflow results."""
 
 from __future__ import annotations
+
+from typing import Literal
 
 from pydantic import BaseModel, Field
 
 from agent.llm.base import TokenUsage
+
+
+def add_usage(a: TokenUsage, b: TokenUsage) -> TokenUsage:
+    """Return the sum of two TokenUsage records."""
+    return TokenUsage(
+        input_tokens=a.input_tokens + b.input_tokens,
+        output_tokens=a.output_tokens + b.output_tokens,
+        total_tokens=a.total_tokens + b.total_tokens,
+    )
+
+
+class IntentDecision(BaseModel):
+    """Lightweight triage before inspecting the codebase or planning."""
+
+    action: Literal["proceed", "reply_only", "cancel"]
+    reply: str = ""
 
 
 class TaskSpec(BaseModel):
@@ -28,14 +46,32 @@ class Plan(BaseModel):
     tasks: list[TaskSpec] = Field(default_factory=list)
 
 
+class ReviewIssue(BaseModel):
+    """Single issue reported by the Reviewer."""
+
+    severity: Literal["low", "medium", "high"] = "medium"
+    description: str
+
+
+class ReviewVerdict(BaseModel):
+    """Structured approval/rejection verdict returned by the Reviewer."""
+
+    approved: bool
+    issues: list[ReviewIssue] = Field(default_factory=list)
+    suggested_actions: list[str] = Field(default_factory=list)
+    summary: str = ""
+
+
 class TaskResult(BaseModel):
-    """Outcome of a single Worker task execution."""
+    """Outcome of a single Worker task execution (including any rework attempts)."""
 
     task_id: str
     success: bool
     summary: str
+    attempts: int = 1
     turns: int = 0
     tool_calls_made: int = 0
+    review_verdict: ReviewVerdict | None = None
     usage: TokenUsage = Field(default_factory=TokenUsage)
     latency_ms: float = 0.0
 
@@ -47,6 +83,7 @@ class WorkflowResult(BaseModel):
     objective: str = ""
     plan: Plan | None = None
     task_results: list[TaskResult] = Field(default_factory=list)
+    final_review: ReviewVerdict | None = None
     summary: str = ""
     usage: TokenUsage = Field(default_factory=TokenUsage)
     total_latency_ms: float = 0.0

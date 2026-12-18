@@ -13,7 +13,7 @@ from rich.rule import Rule
 from rich.status import Status
 from rich.table import Table
 
-from agent.core.schemas import Plan, TaskResult, TaskSpec, WorkflowResult
+from agent.core.schemas import Plan, ReviewVerdict, TaskResult, TaskSpec, WorkflowResult
 from agent.core.state import WorkflowState
 
 
@@ -103,10 +103,29 @@ class TerminalUI:
     def on_task_end(self, task: TaskSpec, result: TaskResult) -> None:
         """Print concise worker task completion status."""
         icon = "[green]✓[/green]" if result.success else "[bold red]✗[/bold red]"
+        attempts = f", attempts={result.attempts}" if result.attempts > 1 else ""
         self._console.print(
             f"{icon} [bold]{task.id}[/bold] "
-            f"[dim](tools={result.tool_calls_made}, turns={result.turns}, "
-            f"tokens={result.usage.total_tokens})[/dim]"
+            f"[dim](tools={result.tool_calls_made}, turns={result.turns}"
+            f"{attempts}, tokens={result.usage.total_tokens})[/dim]"
+        )
+
+    def on_review_verdict(self, scope: str, verdict: ReviewVerdict) -> None:
+        """Display structured task-level or final reviewer feedback."""
+        self._stop_status()
+        status_label = "APPROVED" if verdict.approved else "REJECTED"
+        border = "green" if verdict.approved else "red"
+        lines: list[str] = []
+        if verdict.summary:
+            lines.append(verdict.summary)
+        for issue in verdict.issues:
+            lines.append(f"• [{issue.severity}] {issue.description}")
+        if verdict.suggested_actions:
+            lines.append("[bold]Suggested actions:[/bold]")
+            lines.extend(f"  - {action}" for action in verdict.suggested_actions)
+        body = "\n".join(lines) or status_label
+        self._console.print(
+            Panel(body, title=f"Review · {scope} — {status_label}", border_style=border)
         )
 
     def on_step_start(self, step: int, max_steps: int) -> None:

@@ -1,4 +1,4 @@
-"""Tests for OrchestratorAgent planning, clarification, and sequential delegation."""
+"""Tests for OrchestratorAgent intent triage, planning, clarification, and review loops."""
 
 from collections.abc import Sequence
 from pathlib import Path
@@ -6,9 +6,10 @@ from pathlib import Path
 from pydantic import BaseModel
 
 from agent.agents.orchestrator import OrchestratorAgent
+from agent.agents.reviewer import ReviewerAgent
 from agent.agents.worker import WorkerAgent
 from agent.config import AgentConfig
-from agent.core.schemas import Plan, TaskSpec
+from agent.core.schemas import IntentDecision, Plan, ReviewIssue, ReviewVerdict, TaskSpec
 from agent.core.state import WorkflowState
 from agent.llm.base import LLMResponse, Message, StreamCallback, TokenUsage, ToolCall
 from agent.tools.registry import ToolSpec
@@ -33,6 +34,26 @@ class _ScriptedClient:
         return self._responses.pop(0)
 
 
+def _intent(action: str = "proceed", reply: str = "") -> LLMResponse:
+    decision = IntentDecision(action=action, reply=reply)
+    return LLMResponse(model="neon-test", text=decision.model_dump_json(), parsed=decision)
+
+
+def test_orchestrator_skips_inspection_when_no_work_needed(tmp_path: Path) -> None:
+    client = _ScriptedClient([_intent("cancel", "Got it, stopping here.")])
+    config = AgentConfig(project_root=tmp_path)
+    orch = OrchestratorAgent(
+        config=config, client=client, worker=WorkerAgent(config=config, client=client)
+    )
+
+    result = orch.run("no need to do anything else")
+
+    assert result.state == WorkflowState.CANCELLED
+    assert result.summary == "Got it, stopping here."
+    # Only the single zero-tool intent call ran; no repo inspection or planning.
+    assert client.tool_sets_seen == [[]]
+
+
 def test_orchestrator_inspects_read_only_plans_and_delegates(tmp_path: Path) -> None:
     plan = Plan(
         objective="Create hello script",
@@ -44,20 +65,18 @@ def test_orchestrator_inspects_read_only_plans_and_delegates(tmp_path: Path) -> 
     )
     client = _ScriptedClient(
         [
-            # 1. Orchestrator inspection (read-only)
+            _intent("proceed"),
             LLMResponse(
                 model="neon-test",
                 tool_calls=[ToolCall(name="list_files", args={"directory": "."})],
             ),
             LLMResponse(model="neon-test", text="Empty project directory."),
-            # 2. Orchestrator structured planning
             LLMResponse(
                 model="neon-test",
                 text=plan.model_dump_json(),
                 parsed=plan,
                 usage=TokenUsage(input_tokens=20, output_tokens=10, total_tokens=30),
             ),
-            # 3. Worker T1 writes file
             LLMResponse(
                 model="neon-test",
                 tool_calls=[
@@ -68,25 +87,24 @@ def test_orchestrator_inspects_read_only_plans_and_delegates(tmp_path: Path) -> 
                 ],
             ),
             LLMResponse(model="neon-test", text="Wrote hello.py."),
-            # 4. Worker T2 finishes
             LLMResponse(model="neon-test", text="Verified hello.py."),
         ]
     )
     config = AgentConfig(project_root=tmp_path)
-    worker = WorkerAgent(config=config, client=client)
-    orchestrator = OrchestratorAgent(config=config, client=client, worker=worker)
+    orch = OrchestratorAgent(
+        config=config, client=client, worker=WorkerAgent(config=config, client=client)
+    )
 
-    result = orchestrator.run("Create a hello script")
+    result = orch.run("Create a hello script")
 
     assert result.state == WorkflowState.COMPLETED
     assert len(result.task_results) == 2
     assert (tmp_path / "hello.py").read_text(encoding="utf-8") == "print('hi')\n"
-    # Verify Orchestrator inspection only had read-only tools.
-    assert set(client.tool_sets_seen[0]) == {"read_file", "list_files", "search_files"}
-    assert "write_file" in client.tool_sets_seen[3]
+    assert set(client.tool_sets_seen[1]) == {"read_file", "list_files", "search_files"}
+    assert "write_file" in client.tool_sets_seen[4]
 
 
-def test_orchestrator_handles_clarification_loop(tmp_path: Path) -> None:
+def test_orchestrator_handles_clarification_without_reinspecting(tmp_path: Path) -> None:
     ambiguous = Plan(
         objective="Clarify stack",
         needs_clarification=True,
@@ -98,19 +116,22 @@ def test_orchestrator_handles_clarification_loop(tmp_path: Path) -> None:
     )
     client = _ScriptedClient(
         [
+            _intent("proceed"),
             LLMResponse(model="neon-test", text="Empty dir."),
             LLMResponse(model="neon-test", text=ambiguous.model_dump_json(), parsed=ambiguous),
-            LLMResponse(model="neon-test", text="Empty dir."),
+            # Clarification answer triaged -> proceeds directly to replanning (no re-inspection)
+            _intent("proceed"),
             LLMResponse(model="neon-test", text=resolved.model_dump_json(), parsed=resolved),
             LLMResponse(model="neon-test", text="Created main.py."),
         ]
     )
     config = AgentConfig(project_root=tmp_path)
-    worker = WorkerAgent(config=config, client=client)
-    orchestrator = OrchestratorAgent(config=config, client=client, worker=worker)
+    orch = OrchestratorAgent(
+        config=config, client=client, worker=WorkerAgent(config=config, client=client)
+    )
 
     asked: list[str] = []
-    result = orchestrator.run(
+    result = orch.run(
         "Build a CLI",
         clarification_provider=lambda q: (asked.append(q), "Python")[1],
     )
@@ -118,3 +139,142 @@ def test_orchestrator_handles_clarification_loop(tmp_path: Path) -> None:
     assert asked == ["Python or TypeScript?"]
     assert result.state == WorkflowState.COMPLETED
     assert len(result.task_results) == 1
+
+
+def test_orchestrator_stops_when_clarification_declines_work(tmp_path: Path) -> None:
+    ambiguous = Plan(
+        objective="Continue app",
+        needs_clarification=True,
+        clarification_question="What would you like to add?",
+    )
+    client = _ScriptedClient(
+        [
+            _intent("proceed"),
+            LLMResponse(model="neon-test", text="App already implemented."),
+            LLMResponse(model="neon-test", text=ambiguous.model_dump_json(), parsed=ambiguous),
+            _intent("cancel", "Understood, no further changes needed."),
+        ]
+    )
+    config = AgentConfig(project_root=tmp_path)
+    orch = OrchestratorAgent(
+        config=config, client=client, worker=WorkerAgent(config=config, client=client)
+    )
+
+    result = orch.run(
+        "continue",
+        clarification_provider=lambda _q: "no need to do anything else",
+    )
+
+    assert result.state == WorkflowState.CANCELLED
+    assert result.summary == "Understood, no further changes needed."
+    assert len(client.tool_sets_seen) == 4
+
+
+def test_orchestrator_reworks_rejected_task_then_approves(tmp_path: Path) -> None:
+    plan = Plan(objective="Add greet", tasks=[TaskSpec(id="T1", description="Create greet.py")])
+    rejected = ReviewVerdict(
+        approved=False,
+        issues=[ReviewIssue(severity="high", description="Missing return value")],
+        suggested_actions=["Return 'hello'"],
+    )
+    approved = ReviewVerdict(approved=True, summary="Looks good.")
+    client = _ScriptedClient(
+        [
+            _intent("proceed"),
+            LLMResponse(model="neon-test", text="Empty."),
+            LLMResponse(model="neon-test", text=plan.model_dump_json(), parsed=plan),
+            LLMResponse(model="neon-test", text="Wrote draft greet.py."),
+            LLMResponse(model="neon-test", text="Checked greet.py, bug found."),
+            LLMResponse(model="neon-test", text=rejected.model_dump_json(), parsed=rejected),
+            LLMResponse(model="neon-test", text="Fixed return value."),
+            LLMResponse(model="neon-test", text="Checked again, passes."),
+            LLMResponse(model="neon-test", text=approved.model_dump_json(), parsed=approved),
+            LLMResponse(model="neon-test", text="All criteria met."),
+            LLMResponse(model="neon-test", text=approved.model_dump_json(), parsed=approved),
+        ]
+    )
+    config = AgentConfig(project_root=tmp_path, task_retry_limit=2)
+    orch = OrchestratorAgent(
+        config=config,
+        client=client,
+        worker=WorkerAgent(config=config, client=client),
+        reviewer=ReviewerAgent(config=config, client=client),
+    )
+
+    result = orch.run("Add greet")
+
+    assert result.state == WorkflowState.COMPLETED
+    assert result.task_results[0].attempts == 2
+    assert result.final_review is not None and result.final_review.approved is True
+
+
+def test_orchestrator_fails_when_task_retry_limit_exhausted(tmp_path: Path) -> None:
+    plan = Plan(objective="Fix bug", tasks=[TaskSpec(id="T1", description="Fix it")])
+    rejected = ReviewVerdict(approved=False, summary="Still broken.")
+    client = _ScriptedClient(
+        [
+            _intent("proceed"),
+            LLMResponse(model="neon-test", text="Empty."),
+            LLMResponse(model="neon-test", text=plan.model_dump_json(), parsed=plan),
+            LLMResponse(model="neon-test", text="Attempt 1."),
+            LLMResponse(model="neon-test", text="Inspect 1."),
+            LLMResponse(model="neon-test", text=rejected.model_dump_json(), parsed=rejected),
+            LLMResponse(model="neon-test", text="Attempt 2."),
+            LLMResponse(model="neon-test", text="Inspect 2."),
+            LLMResponse(model="neon-test", text=rejected.model_dump_json(), parsed=rejected),
+        ]
+    )
+    config = AgentConfig(project_root=tmp_path, task_retry_limit=1)
+    orch = OrchestratorAgent(
+        config=config,
+        client=client,
+        worker=WorkerAgent(config=config, client=client),
+        reviewer=ReviewerAgent(config=config, client=client),
+    )
+
+    result = orch.run("Fix bug")
+
+    assert result.state == WorkflowState.FAILED
+    assert result.task_results[0].attempts == 2
+
+
+def test_orchestrator_replans_on_final_review_rejection(tmp_path: Path) -> None:
+    initial_plan = Plan(objective="Build app", tasks=[TaskSpec(id="T1", description="Create app")])
+    fix_plan = Plan(objective="Fix integration", tasks=[TaskSpec(id="F1", description="Fix wiring")])
+    approved = ReviewVerdict(approved=True, summary="Approved.")
+    final_reject = ReviewVerdict(
+        approved=False,
+        issues=[ReviewIssue(severity="high", description="CLI not wired")],
+        suggested_actions=["Wire CLI entrypoint"],
+    )
+    client = _ScriptedClient(
+        [
+            _intent("proceed"),
+            LLMResponse(model="neon-test", text="Empty."),
+            LLMResponse(model="neon-test", text=initial_plan.model_dump_json(), parsed=initial_plan),
+            LLMResponse(model="neon-test", text="Created app."),
+            LLMResponse(model="neon-test", text="T1 ok."),
+            LLMResponse(model="neon-test", text=approved.model_dump_json(), parsed=approved),
+            LLMResponse(model="neon-test", text="Missing wiring."),
+            LLMResponse(model="neon-test", text=final_reject.model_dump_json(), parsed=final_reject),
+            LLMResponse(model="neon-test", text=fix_plan.model_dump_json(), parsed=fix_plan),
+            LLMResponse(model="neon-test", text="Wired CLI."),
+            LLMResponse(model="neon-test", text="F1 ok."),
+            LLMResponse(model="neon-test", text=approved.model_dump_json(), parsed=approved),
+            LLMResponse(model="neon-test", text="Everything works."),
+            LLMResponse(model="neon-test", text=approved.model_dump_json(), parsed=approved),
+        ]
+    )
+    config = AgentConfig(project_root=tmp_path, final_review_retry_limit=1)
+    orch = OrchestratorAgent(
+        config=config,
+        client=client,
+        worker=WorkerAgent(config=config, client=client),
+        reviewer=ReviewerAgent(config=config, client=client),
+    )
+
+    result = orch.run("Build app")
+
+    assert result.state == WorkflowState.COMPLETED
+    assert [tr.task_id for tr in result.task_results] == ["T1", "F1"]
+    assert result.final_review is not None and result.final_review.approved is True

@@ -10,7 +10,7 @@ from typer.testing import CliRunner
 
 from agent.cli import app, run_interactive_session
 from agent.config import AgentConfig
-from agent.core.schemas import Plan, TaskResult, TaskSpec, WorkflowResult
+from agent.core.schemas import IntentDecision, Plan, ReviewVerdict, TaskResult, TaskSpec, WorkflowResult
 from agent.core.state import WorkflowState
 from agent.llm.base import LLMResponse, Message, StreamCallback, TokenUsage, ToolCall
 from agent.persistence.telemetry import TelemetryLogger
@@ -68,6 +68,9 @@ class _FakeUI:
     def on_task_end(self, task: TaskSpec, result: TaskResult) -> None:
         pass
 
+    def on_review_verdict(self, scope: str, verdict: ReviewVerdict) -> None:
+        pass
+
     def on_step_start(self, step: int, max_steps: int) -> None:
         pass
 
@@ -97,12 +100,15 @@ class _FakeUI:
 
 
 def test_interactive_session_runs_orchestrated_workflow(tmp_path: Path) -> None:
+    proceed = IntentDecision(action="proceed")
     plan = Plan(
         objective="Create hello.txt",
         tasks=[TaskSpec(id="T1", description="Write hello.txt")],
     )
+    approved = ReviewVerdict(approved=True, summary="Approved.")
     client = _FakeLLMClient(
         [
+            LLMResponse(model="fake-model", text=proceed.model_dump_json(), parsed=proceed),
             LLMResponse(model="fake-model", text="Empty dir."),
             LLMResponse(model="fake-model", text=plan.model_dump_json(), parsed=plan),
             LLMResponse(
@@ -113,6 +119,11 @@ def test_interactive_session_runs_orchestrated_workflow(tmp_path: Path) -> None:
                 usage=TokenUsage(input_tokens=5, output_tokens=3, total_tokens=8),
             ),
             LLMResponse(model="fake-model", text="Wrote hello.txt."),
+            # Task review + final review
+            LLMResponse(model="fake-model", text="Verified hello.txt."),
+            LLMResponse(model="fake-model", text=approved.model_dump_json(), parsed=approved),
+            LLMResponse(model="fake-model", text="All acceptance criteria met."),
+            LLMResponse(model="fake-model", text=approved.model_dump_json(), parsed=approved),
         ]
     )
     config = AgentConfig(model="fake-model", api_key="key", project_root=tmp_path)

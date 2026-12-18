@@ -8,6 +8,7 @@ from typing import Annotated
 import typer
 
 from agent.agents.orchestrator import OrchestratorAgent
+from agent.agents.reviewer import ReviewerAgent
 from agent.agents.worker import WorkerAgent
 from agent.config import AgentConfig
 from agent.core.state import WorkflowState
@@ -74,8 +75,14 @@ def _build_orchestrator(
     telemetry: TelemetryLogger,
     ui: TerminalUI,
 ) -> OrchestratorAgent:
-    """Assemble the Orchestrator and Worker with role-scoped toolsets."""
+    """Assemble Orchestrator, Worker, and Reviewer with role-scoped toolsets."""
     worker = WorkerAgent(
+        config=config,
+        client=client,
+        telemetry=telemetry,
+        observer=ui,
+    )
+    reviewer = ReviewerAgent(
         config=config,
         client=client,
         telemetry=telemetry,
@@ -85,6 +92,7 @@ def _build_orchestrator(
         config=config,
         client=client,
         worker=worker,
+        reviewer=reviewer,
         telemetry=telemetry,
         observer=ui,
     )

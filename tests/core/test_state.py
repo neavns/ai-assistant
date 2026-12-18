@@ -84,3 +84,24 @@ def test_load_plan_rejects_circular_dependencies() -> None:
     )
     with pytest.raises(InvalidPlanError, match="circular"):
         WorkflowMachine().load_plan(plan)
+
+
+def test_review_rework_transitions_and_retry_counters() -> None:
+    plan = Plan(objective="Review flow", tasks=[TaskSpec(id="T1", description="A")])
+    machine = WorkflowMachine()
+    machine.transition(WorkflowState.UNDERSTANDING)
+    machine.transition(WorkflowState.PLANNING)
+    machine.load_plan(plan)
+
+    machine.transition(WorkflowState.EXECUTING)
+    machine.transition(WorkflowState.TASK_REVIEW)
+    assert machine.can_retry_task("T1", limit=2) is True
+    assert machine.record_task_retry("T1") == 1
+    machine.transition(WorkflowState.REWORK)
+    machine.transition(WorkflowState.TASK_REVIEW)
+    machine.transition(WorkflowState.NEXT_TASK)
+    machine.transition(WorkflowState.FINAL_REVIEW)
+    assert machine.can_retry_final_review(limit=1) is True
+    assert machine.record_final_review_retry() == 1
+    assert machine.can_retry_final_review(limit=1) is False
+    machine.transition(WorkflowState.PLANNING)
