@@ -1,0 +1,15 @@
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+.venv/
+dist/
+build/
+.pytest_cache/
+
+# Local environment & secrets
+.env
+.env.local
+
+# Agent runtime metadata
+.agent/
