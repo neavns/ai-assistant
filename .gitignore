@@ -13,3 +13,4 @@ build/
 
 # Agent runtime metadata
 .agent/
+.DS_Store

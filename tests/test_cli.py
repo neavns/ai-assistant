@@ -1,4 +1,4 @@
-"""Tests for agent.cli interactive loop and Typer command."""
+"""Tests for agent.cli orchestrated interactive loop and Typer command."""
 
 from collections.abc import Sequence
 from pathlib import Path
@@ -10,7 +10,8 @@ from typer.testing import CliRunner
 
 from agent.cli import app, run_interactive_session
 from agent.config import AgentConfig
-from agent.core.loop import LoopResult
+from agent.core.schemas import Plan, TaskResult, TaskSpec, WorkflowResult
+from agent.core.state import WorkflowState
 from agent.llm.base import LLMResponse, Message, StreamCallback, TokenUsage, ToolCall
 from agent.persistence.telemetry import TelemetryLogger
 from agent.tools.registry import ToolSpec
@@ -19,7 +20,6 @@ from agent.tools.registry import ToolSpec
 class _FakeLLMClient:
     def __init__(self, responses: list[LLMResponse | Exception]) -> None:
         self._responses = list(responses)
-        self.received_histories: list[list[Message]] = []
 
     def generate(
         self,
@@ -31,7 +31,6 @@ class _FakeLLMClient:
         on_thought: StreamCallback | None = None,
         on_text: StreamCallback | None = None,
     ) -> LLMResponse:
-        self.received_histories.append(list(messages))
         item = self._responses.pop(0)
         if isinstance(item, Exception):
             raise item
@@ -43,9 +42,8 @@ class _FakeLLMClient:
 class _FakeUI:
     def __init__(self, inputs: list[str | None]) -> None:
         self._inputs = list(inputs)
-        self.results: list[LoopResult] = []
-        self.thoughts: list[str] = []
-        self.tools_run: list[str] = []
+        self.workflow_results: list[WorkflowResult] = []
+        self.plans: list[Plan] = []
         self.infos: list[str] = []
         self.errors: list[str] = []
 
@@ -55,11 +53,26 @@ class _FakeUI:
     def prompt_user(self) -> str | None:
         return self._inputs.pop(0) if self._inputs else None
 
+    def prompt_clarification(self, question: str) -> str | None:
+        return None
+
+    def on_state_change(self, state: WorkflowState, detail: str = "") -> None:
+        pass
+
+    def on_plan_created(self, plan: Plan) -> None:
+        self.plans.append(plan)
+
+    def on_task_start(self, task: TaskSpec, index: int, total: int) -> None:
+        pass
+
+    def on_task_end(self, task: TaskSpec, result: TaskResult) -> None:
+        pass
+
     def on_step_start(self, step: int, max_steps: int) -> None:
         pass
 
     def on_thought(self, chunk: str) -> None:
-        self.thoughts.append(chunk)
+        pass
 
     def on_text(self, chunk: str) -> None:
         pass
@@ -68,13 +81,13 @@ class _FakeUI:
         pass
 
     def on_tool_start(self, name: str, args: dict[str, Any]) -> None:
-        self.tools_run.append(name)
+        pass
 
     def on_tool_end(self, name: str, output: str, is_error: bool) -> None:
         pass
 
-    def show_result(self, result: LoopResult) -> None:
-        self.results.append(result)
+    def show_workflow_result(self, result: WorkflowResult) -> None:
+        self.workflow_results.append(result)
 
     def show_info(self, message: str) -> None:
         self.infos.append(message)
@@ -83,53 +96,46 @@ class _FakeUI:
         self.errors.append(message)
 
 
-def _text_resp(text: str) -> LLMResponse:
-    return LLMResponse(
-        text=text,
-        model="fake-model",
-        usage=TokenUsage(input_tokens=5, output_tokens=3, total_tokens=8),
-        latency_ms=10.0,
+def test_interactive_session_runs_orchestrated_workflow(tmp_path: Path) -> None:
+    plan = Plan(
+        objective="Create hello.txt",
+        tasks=[TaskSpec(id="T1", description="Write hello.txt")],
     )
-
-
-def test_interactive_session_writes_files_and_clears(tmp_path: Path) -> None:
-    config = AgentConfig(model="fake-model", api_key="key", project_root=tmp_path)
     client = _FakeLLMClient(
         [
+            LLMResponse(model="fake-model", text="Empty dir."),
+            LLMResponse(model="fake-model", text=plan.model_dump_json(), parsed=plan),
             LLMResponse(
                 model="fake-model",
-                thoughts="Writing hello.txt",
                 tool_calls=[
                     ToolCall(name="write_file", args={"path": "hello.txt", "content": "hi"})
                 ],
+                usage=TokenUsage(input_tokens=5, output_tokens=3, total_tokens=8),
             ),
-            _text_resp("Wrote hello.txt."),
-            _text_resp("fresh"),
+            LLMResponse(model="fake-model", text="Wrote hello.txt."),
         ]
     )
+    config = AgentConfig(model="fake-model", api_key="key", project_root=tmp_path)
     telemetry = TelemetryLogger(tmp_path)
-    ui = _FakeUI(["create hello.txt", "/clear", "hello again", "/exit"])
+    ui = _FakeUI(["create hello.txt", "/clear", "/exit"])
 
     run_interactive_session(config=config, client=client, telemetry=telemetry, ui=ui)
 
     assert (tmp_path / "hello.txt").read_text(encoding="utf-8") == "hi"
-    assert ui.thoughts == ["Writing hello.txt"]
-    assert ui.tools_run == ["write_file"]
-    assert [r.final_text for r in ui.results] == ["Wrote hello.txt.", "fresh"]
-    assert len(client.received_histories[-1]) == 1
+    assert len(ui.plans) == 1
+    assert len(ui.workflow_results) == 1
+    assert ui.workflow_results[0].state == WorkflowState.COMPLETED
 
 
-def test_interactive_session_rolls_back_history_on_error(tmp_path: Path) -> None:
+def test_interactive_session_reports_errors_and_continues(tmp_path: Path) -> None:
     config = AgentConfig(model="fake-model", api_key="key", project_root=tmp_path)
-    client = _FakeLLMClient([RuntimeError("network error"), _text_resp("recovered")])
+    client = _FakeLLMClient([RuntimeError("network error")])
     telemetry = TelemetryLogger(tmp_path)
-    ui = _FakeUI(["bad turn", "good turn", None])
+    ui = _FakeUI(["failing prompt", None])
 
     run_interactive_session(config=config, client=client, telemetry=telemetry, ui=ui)
 
     assert ui.errors == ["network error"]
-    assert [r.final_text for r in ui.results] == ["recovered"]
-    assert len(client.received_histories[1]) == 1
 
 
 def test_cli_help() -> None:

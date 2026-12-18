@@ -9,9 +9,12 @@ from rich.console import Console
 from rich.markdown import Markdown
 from rich.panel import Panel
 from rich.prompt import Prompt
+from rich.rule import Rule
 from rich.status import Status
+from rich.table import Table
 
-from agent.core.loop import LoopResult
+from agent.core.schemas import Plan, TaskResult, TaskSpec, WorkflowResult
+from agent.core.state import WorkflowState
 
 
 def _format_tool_args(args: dict[str, Any]) -> str:
@@ -52,6 +55,59 @@ class TerminalUI:
         except (EOFError, KeyboardInterrupt):
             self._console.print()
             return None
+
+    def prompt_clarification(self, question: str) -> str | None:
+        """Ask the user a clarification question and return their answer."""
+        self._stop_status()
+        self._console.print(
+            Panel(question, title="Clarification Needed", border_style="yellow")
+        )
+        try:
+            return Prompt.ask("[bold yellow]answer[/bold yellow]", console=self._console)
+        except (EOFError, KeyboardInterrupt):
+            self._console.print()
+            return None
+
+    def on_state_change(self, state: WorkflowState, detail: str = "") -> None:
+        """Render a compact workflow state transition line."""
+        self._stop_status()
+        if state in {WorkflowState.NEXT_TASK, WorkflowState.EXECUTING}:
+            return
+        suffix = f" [dim]{detail}[/dim]" if detail else ""
+        self._console.print(f"\n[bold cyan]◆ {state.value}[/bold cyan]{suffix}")
+
+    def on_plan_created(self, plan: Plan) -> None:
+        """Render the generated execution plan as a Rich table."""
+        table = Table(show_header=True, header_style="bold cyan", expand=True)
+        table.add_column("ID", style="bold", width=6)
+        table.add_column("Task")
+        table.add_column("Depends On", style="dim", width=14)
+        for task in plan.tasks:
+            deps = ", ".join(task.dependencies) if task.dependencies else "—"
+            table.add_row(task.id, task.description, deps)
+        self._console.print()
+        self._console.print(
+            Panel(table, title=f"Plan · {plan.objective}", border_style="cyan")
+        )
+        if plan.acceptance_criteria:
+            criteria = "\n".join(f"  • {item}" for item in plan.acceptance_criteria)
+            self._console.print(f"[dim]Acceptance criteria:\n{criteria}[/dim]")
+
+    def on_task_start(self, task: TaskSpec, index: int, total: int) -> None:
+        """Print a clear visual divider when a worker begins a task."""
+        self._console.print()
+        self._console.print(
+            Rule(f"[bold]Task {index}/{total} · {task.id}[/bold] — {task.description}", style="blue")
+        )
+
+    def on_task_end(self, task: TaskSpec, result: TaskResult) -> None:
+        """Print concise worker task completion status."""
+        icon = "[green]✓[/green]" if result.success else "[bold red]✗[/bold red]"
+        self._console.print(
+            f"{icon} [bold]{task.id}[/bold] "
+            f"[dim](tools={result.tool_calls_made}, turns={result.turns}, "
+            f"tokens={result.usage.total_tokens})[/dim]"
+        )
 
     def on_step_start(self, step: int, max_steps: int) -> None:
         """Show a spinner while waiting for the model's next turn."""
@@ -98,20 +154,17 @@ class TerminalUI:
         else:
             self._console.print(f"  [green]✓[/green] [dim]{first_line}[/dim]")
 
-    def show_result(self, result: LoopResult) -> None:
-        """Render the final Markdown answer and compact session telemetry."""
+    def show_workflow_result(self, result: WorkflowResult) -> None:
+        """Render the final orchestrated summary panel and aggregate metrics."""
         self._console.print()
-        border = "yellow" if result.exhausted else "green"
+        border = "green" if result.state == WorkflowState.COMPLETED else "yellow"
+        title = f"workflow · {result.state}"
         self._console.print(
-            Panel(
-                Markdown(result.final_text or "_(empty response)_"),
-                title=f"agent · {result.model}",
-                border_style=border,
-            )
+            Panel(Markdown(result.summary or "_(done)_"), title=title, border_style=border)
         )
         usage = result.usage
         self._console.print(
-            f"[dim]tools: {result.tool_calls_made} · turns: {result.turns} · "
+            f"[dim]tasks: {len(result.task_results)} · "
             f"tokens: in={usage.input_tokens} out={usage.output_tokens} "
             f"total={usage.total_tokens} · {result.total_latency_ms:.0f}ms[/dim]"
         )

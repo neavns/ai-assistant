@@ -1,4 +1,4 @@
-"""Typer CLI entrypoints and interactive tool-enabled session loop."""
+"""Typer CLI entrypoints and orchestrated interactive session loop."""
 
 from __future__ import annotations
 
@@ -7,25 +7,17 @@ from typing import Annotated
 
 import typer
 
+from agent.agents.orchestrator import OrchestratorAgent
+from agent.agents.worker import WorkerAgent
 from agent.config import AgentConfig
-from agent.core.loop import run_tool_loop
-from agent.llm.base import LLMClient, Message
+from agent.core.state import WorkflowState
+from agent.llm.base import LLMClient
 from agent.llm.genai import GenAIClient
 from agent.persistence.telemetry import TelemetryLogger
-from agent.tools.registry import ToolRegistry, build_toolset
 from agent.ui import TerminalUI
 
 EXIT_COMMANDS = {"/exit", "/quit", "exit", "quit"}
 CLEAR_COMMANDS = {"/clear", "/new"}
-
-SYSTEM_PROMPT = (
-    "You are a pragmatic autonomous coding assistant working inside the user's project directory. "
-    "Use your tools (`list_files`, `read_file`, `search_files`, `write_file`, `edit_file`, "
-    "`execute_command`) to inspect the codebase, directly create or modify files, and run tests. "
-    "Do NOT paste code blocks and ask the user to copy-paste them when you can write or edit the "
-    "files directly. After making changes, briefly summarize what you created or updated."
-)
-SYSTEM_PROMPT_VERSION = "1.1"
 
 app = typer.Typer(
     name="agent",
@@ -40,12 +32,14 @@ def run_interactive_session(
     client: LLMClient,
     telemetry: TelemetryLogger,
     ui: TerminalUI,
-    tools: ToolRegistry | None = None,
+    orchestrator: OrchestratorAgent | None = None,
     is_new: bool = False,
 ) -> None:
-    """Run a multi-turn interactive session with tool execution."""
-    active_tools = tools or build_toolset("worker", config.project_root, config)
-    history: list[Message] = []
+    """Run an interactive session delegating each request to the Orchestrator."""
+    active_orchestrator = orchestrator or _build_orchestrator(
+        config=config, client=client, telemetry=telemetry, ui=ui
+    )
+    prior_summaries: list[str] = []
     ui.show_welcome(model=config.model, project_root=config.project_root, is_new=is_new)
 
     while True:
@@ -61,51 +55,62 @@ def run_interactive_session(
             ui.show_info("Goodbye.")
             return
         if cleaned.lower() in CLEAR_COMMANDS:
-            history.clear()
-            ui.show_info("Conversation context cleared.")
+            prior_summaries.clear()
+            ui.show_info("Session context cleared.")
             continue
 
-        _handle_turn(
-            user_text=cleaned,
-            history=history,
-            config=config,
-            client=client,
-            tools=active_tools,
-            telemetry=telemetry,
+        _handle_request(
+            user_request=cleaned,
+            prior_summaries=prior_summaries,
+            orchestrator=active_orchestrator,
             ui=ui,
         )
 
 
-def _handle_turn(
+def _build_orchestrator(
     *,
-    user_text: str,
-    history: list[Message],
     config: AgentConfig,
     client: LLMClient,
-    tools: ToolRegistry,
     telemetry: TelemetryLogger,
     ui: TerminalUI,
+) -> OrchestratorAgent:
+    """Assemble the Orchestrator and Worker with role-scoped toolsets."""
+    worker = WorkerAgent(
+        config=config,
+        client=client,
+        telemetry=telemetry,
+        observer=ui,
+    )
+    return OrchestratorAgent(
+        config=config,
+        client=client,
+        worker=worker,
+        telemetry=telemetry,
+        observer=ui,
+    )
+
+
+def _handle_request(
+    *,
+    user_request: str,
+    prior_summaries: list[str],
+    orchestrator: OrchestratorAgent,
+    ui: TerminalUI,
 ) -> None:
-    """Execute one user request through the bounded tool-calling loop."""
-    snapshot_len = len(history)
-    history.append(Message(role="user", content=user_text))
+    """Run one user request through the Orchestrator and display the outcome."""
     try:
-        result = run_tool_loop(
-            messages=history,
-            client=client,
-            tools=tools,
-            system_instruction=SYSTEM_PROMPT,
-            max_turns=config.max_tool_turns,
-            telemetry=telemetry,
-            prompt_version=SYSTEM_PROMPT_VERSION,
-            observer=ui,
+        result = orchestrator.run(
+            user_request,
+            prior_summaries=prior_summaries,
+            clarification_provider=ui.prompt_clarification,
         )
     except Exception as exc:
-        del history[snapshot_len:]
         ui.show_error(str(exc))
         return
 
-    ui.show_result(result)
+    if result.state == WorkflowState.COMPLETED and result.objective:
+        prior_summaries.append(result.objective)
+    ui.show_workflow_result(result)
 
 
 @app.command()
