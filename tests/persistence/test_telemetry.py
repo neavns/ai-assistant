@@ -4,7 +4,12 @@ import json
 from pathlib import Path
 
 from agent.llm.base import LLMResponse, TokenUsage
-from agent.persistence.telemetry import TelemetryLogger, ensure_agent_dir
+from agent.persistence.telemetry import (
+    TelemetryLogger,
+    ensure_agent_dir,
+    estimate_cost_usd,
+    format_cost,
+)
 
 
 def test_ensure_agent_dir_creates_dir_and_gitignore(tmp_path: Path) -> None:
@@ -47,3 +52,33 @@ def test_telemetry_logger_appends_llm_call(tmp_path: Path) -> None:
     assert rows[0]["latency_ms"] == 42.5
     assert rows[0]["prompt_version"] == "1.0"
     assert rows[0]["metadata"] == {"turn": 1}
+    assert rows[0]["estimated_cost_usd"] is None
+
+
+def test_estimate_cost_usd_and_format_cost(monkeypatch) -> None:
+    monkeypatch.delenv("AGENT_INPUT_COST_PER_1M", raising=False)
+    monkeypatch.delenv("AGENT_OUTPUT_COST_PER_1M", raising=False)
+    # gemini-2.5-flash: $0.30/1M in, $2.50/1M out
+    cost = estimate_cost_usd("gemini-2.5-flash-preview", 100_000, 10_000)
+    assert cost == 0.055
+    assert format_cost(cost) == "~$0.0550"
+    assert estimate_cost_usd("gemini-4-neon", 100_000, 10_000) == 0.32
+    assert estimate_cost_usd("models/gemini-4-neon", 100_000, 10_000) == 0.32
+    assert estimate_cost_usd("unknown-model", 1000, 1000) is None
+    assert format_cost(None) == "~$?"
+
+    monkeypatch.setenv("AGENT_INPUT_COST_PER_1M", "1.0")
+    monkeypatch.setenv("AGENT_OUTPUT_COST_PER_1M", "4.0")
+    assert estimate_cost_usd("custom-model", 500_000, 250_000) == 1.5
+
+
+def test_telemetry_logger_records_estimated_cost_for_known_model(tmp_path: Path) -> None:
+    logger = TelemetryLogger(tmp_path)
+    response = LLMResponse(
+        text="ok",
+        model="gemini-2.5-flash",
+        usage=TokenUsage(input_tokens=1_000_000, output_tokens=0, total_tokens=1_000_000),
+        latency_ms=10.0,
+    )
+    event = logger.log_llm_call(response)
+    assert event.estimated_cost_usd == 0.3

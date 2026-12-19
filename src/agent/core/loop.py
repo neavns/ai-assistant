@@ -2,14 +2,18 @@
 
 from __future__ import annotations
 
+import json
 import time
 from typing import Any, Protocol
 
 from pydantic import BaseModel, Field
 
 from agent.llm.base import LLMClient, Message, TokenUsage, ToolCall, ToolResult
-from agent.persistence.telemetry import TelemetryLogger
+from agent.persistence.telemetry import TelemetryLogger, estimate_cost_usd
 from agent.tools.registry import ToolRegistry
+
+BUDGET_WARNING_THRESHOLD = 2
+REPEAT_CALL_THRESHOLD = 2
 
 
 class LoopObserver(Protocol):
@@ -31,6 +35,7 @@ class LoopResult(BaseModel):
     turns: int
     tool_calls_made: int = 0
     usage: TokenUsage = Field(default_factory=TokenUsage)
+    estimated_cost_usd: float | None = None
     total_latency_ms: float = 0.0
     exhausted: bool = False
 
@@ -51,6 +56,7 @@ def run_tool_loop(
     total_latency_ms = 0.0
     tool_calls_made = 0
     last_model = ""
+    repeat_state: list[Any] = [None, 0]  # [last_signature, consecutive_count]
 
     for turn in range(1, max_turns + 1):
         if observer:
@@ -70,6 +76,9 @@ def run_tool_loop(
         last_model = response.model
         usage = _add_usage(usage, response.usage)
         total_latency_ms += response.latency_ms
+        on_turn_metrics = getattr(observer, "on_turn_metrics", None)
+        if callable(on_turn_metrics):
+            on_turn_metrics(response.model, response.usage, response.latency_ms)
         if telemetry:
             telemetry.log_llm_call(
                 response,
@@ -87,15 +96,23 @@ def run_tool_loop(
                 turns=turn,
                 tool_calls_made=tool_calls_made,
                 usage=usage,
+                estimated_cost_usd=estimate_cost_usd(
+                    last_model, usage.input_tokens, usage.output_tokens
+                ),
                 total_latency_ms=round(total_latency_ms, 2),
                 exhausted=False,
             )
 
         results = _execute_tool_calls(
-            response.tool_calls, tools=tools, telemetry=telemetry, observer=observer
+            response.tool_calls,
+            tools=tools,
+            telemetry=telemetry,
+            observer=observer,
+            repeat_state=repeat_state,
         )
         tool_calls_made += len(results)
-        messages.append(Message(role="user", tool_results=results))
+        notice = _budget_notice(turn, max_turns)
+        messages.append(Message(role="user", content=notice, tool_results=results))
 
     return LoopResult(
         final_text=(
@@ -105,6 +122,9 @@ def run_tool_loop(
         turns=max_turns,
         tool_calls_made=tool_calls_made,
         usage=usage,
+        estimated_cost_usd=estimate_cost_usd(
+            last_model, usage.input_tokens, usage.output_tokens
+        ),
         total_latency_ms=round(total_latency_ms, 2),
         exhausted=True,
     )
@@ -116,8 +136,9 @@ def _execute_tool_calls(
     tools: ToolRegistry,
     telemetry: TelemetryLogger | None,
     observer: LoopObserver | None,
+    repeat_state: list[Any],
 ) -> list[ToolResult]:
-    """Run each requested tool call sequentially and record telemetry."""
+    """Run each requested tool call sequentially, flagging repeated identical calls."""
     results: list[ToolResult] = []
     for tc in tool_calls:
         if observer:
@@ -129,6 +150,19 @@ def _execute_tool_calls(
             telemetry.log_tool_call(tc.name, is_error=is_error, latency_ms=latency_ms)
         if observer:
             observer.on_tool_end(tc.name, output, is_error)
+
+        sig = (tc.name, json.dumps(tc.args, sort_keys=True, default=str))
+        if repeat_state[0] == sig:
+            repeat_state[1] += 1
+        else:
+            repeat_state[0] = sig
+            repeat_state[1] = 1
+        if repeat_state[1] >= REPEAT_CALL_THRESHOLD:
+            output = (
+                f"{output}\n[Loop warning: '{tc.name}' was called {repeat_state[1]} times "
+                "in a row with identical arguments. Try a different approach or wrap up.]"
+            )
+
         results.append(
             ToolResult(
                 name=tc.name,
@@ -138,6 +172,17 @@ def _execute_tool_calls(
             )
         )
     return results
+
+
+def _budget_notice(turn: int, max_turns: int) -> str:
+    """Return a wrap-up reminder when only a couple of tool turns remain."""
+    remaining = max_turns - turn
+    if 0 < remaining <= BUDGET_WARNING_THRESHOLD:
+        return (
+            f"[Budget notice: {remaining} turn(s) remaining. Stop exploratory calls, "
+            "complete only essential edits, and provide your final summary.]"
+        )
+    return ""
 
 
 def _add_usage(a: TokenUsage, b: TokenUsage) -> TokenUsage:

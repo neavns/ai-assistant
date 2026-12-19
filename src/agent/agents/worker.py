@@ -16,12 +16,15 @@ def _build_task_prompt(
     plan: Plan,
     completed_summaries: dict[str, str],
     feedback: str | None = None,
+    project_brief: str = "",
 ) -> str:
     """Build a self-contained prompt for a fresh-context worker execution."""
     sections = [
         f"## Objective\n{plan.objective}",
         f"## Assigned Task ({task.id})\n{task.description}",
     ]
+    if project_brief:
+        sections.append(f"## Project Context\n{project_brief}")
     if plan.acceptance_criteria:
         criteria = "\n".join(f"- {item}" for item in plan.acceptance_criteria)
         sections.append(f"## Acceptance Criteria\n{criteria}")
@@ -60,9 +63,12 @@ class WorkerAgent:
         completed_summaries: dict[str, str],
         *,
         feedback: str | None = None,
+        project_brief: str = "",
     ) -> TaskResult:
         """Run one task with a brand-new message history."""
-        prompt = _build_task_prompt(task, plan, completed_summaries, feedback=feedback)
+        prompt = _build_task_prompt(
+            task, plan, completed_summaries, feedback=feedback, project_brief=project_brief
+        )
         messages = [Message(role="user", content=prompt)]
         loop_result = run_tool_loop(
             messages=messages,
@@ -81,5 +87,6 @@ class WorkerAgent:
             turns=loop_result.turns,
             tool_calls_made=loop_result.tool_calls_made,
             usage=loop_result.usage,
+            estimated_cost_usd=loop_result.estimated_cost_usd,
             latency_ms=loop_result.total_latency_ms,
         )

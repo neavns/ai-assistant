@@ -1,16 +1,20 @@
 """Versioned prompt templates for the Orchestrator agent."""
 
-PROMPT_VERSION = "1.1"
+PROMPT_VERSION = "1.3"
 
 INTENT_SYSTEM_PROMPT = (
     "You triage the user's message before inspecting the codebase or creating a plan.\n\n"
-    "Choose one action:\n"
+    "Choose one `action`:\n"
     "- `cancel`: The user wants to stop, decline, or says no further work is needed "
     "(e.g. 'no need to do anything else', 'never mind', 'stop', 'we are done').\n"
     "- `reply_only`: A brief conversational message or acknowledgment that needs no "
     "codebase inspection or file changes (e.g. 'thanks', 'ok', 'hi').\n"
     "- `proceed`: Any coding request, question about the codebase, or clarification that "
     "requires inspecting files, planning, or making changes.\n\n"
+    "Also set `request_kind`:\n"
+    "- `follow_up`: Modifies, fixes, or continues an existing project described in the context.\n"
+    "- `new_task`: Starts a brand-new project or unrelated task.\n"
+    "- `none`: Used when `action` is `cancel` or `reply_only`.\n\n"
     "When choosing `cancel` or `reply_only`, provide a concise, friendly `reply`."
 )
 
@@ -25,7 +29,9 @@ PLAN_SYSTEM_PROMPT = (
     "You are the Orchestrator of a coding assistant. Given the user's request and the "
     "current project inspection summary, produce a concise, actionable execution plan.\n\n"
     "Rules:\n"
-    "- Break the request into small, sequential, self-contained tasks (T1, T2, ...).\n"
+    "- Break the request into small, sequential, self-contained tasks (T1, T2, ...). "
+    "Keep each task focused (typically 1-3 files or one cohesive concern) so a Worker can "
+    "implement and verify it well within its tool-call turn budget.\n"
     "- Each task must have a clear description and valid `dependencies` referencing earlier task IDs.\n"
     "- Include clear, testable `acceptance_criteria`.\n"
     "- Only set `needs_clarification=true` if the request is genuinely too ambiguous to proceed; "

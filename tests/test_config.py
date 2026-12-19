@@ -42,3 +42,12 @@ def test_from_env_falls_back_to_google_api_key(
 
     cfg = AgentConfig.from_env(project_root=tmp_path)
     assert cfg.api_key == "google-key-456"
+    assert cfg.max_tool_turns == 25
+
+
+def test_from_env_reads_max_tool_turns(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    monkeypatch.setenv("AGENT_MAX_TOOL_TURNS", "40")
+    cfg = AgentConfig.from_env(project_root=tmp_path)
+    assert cfg.max_tool_turns == 40

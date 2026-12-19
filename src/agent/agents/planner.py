@@ -24,14 +24,18 @@ def classify_intent(
     user_message: str,
     client: LLMClient,
     question: str | None = None,
+    project_brief: str = "",
     telemetry: TelemetryLogger | None = None,
 ) -> tuple[IntentDecision, TokenUsage, float]:
     """Triage a user message or clarification answer before inspecting files."""
-    prompt = (
-        f"Assistant asked:\n{question}\n\nUser replied:\n{user_message}"
-        if question
-        else f"User message:\n{user_message}"
-    )
+    parts: list[str] = []
+    if project_brief:
+        parts.append(f"## Persisted Project Context\n{project_brief}")
+    if question:
+        parts.append(f"Assistant asked:\n{question}\n\nUser replied:\n{user_message}")
+    else:
+        parts.append(f"User message:\n{user_message}")
+    prompt = "\n\n".join(parts)
     response = client.generate(
         [Message(role="user", content=prompt)],
         system_instruction=INTENT_SYSTEM_PROMPT,
@@ -56,14 +60,18 @@ def inspect_codebase(
     config: AgentConfig,
     client: LLMClient,
     read_tools: ToolRegistry,
+    project_brief: str = "",
     telemetry: TelemetryLogger | None = None,
     observer: LoopObserver | None = None,
 ) -> tuple[str, TokenUsage, float]:
     """Run read-only codebase exploration before planning."""
-    prompt = f"User request:\n{user_request}"
+    parts: list[str] = []
+    if project_brief:
+        parts.append(f"## Persisted Project Context\n{project_brief}")
     if prior_summaries:
-        joined = "\n".join(f"- {s}" for s in prior_summaries)
-        prompt = f"Recent session work:\n{joined}\n\n{prompt}"
+        parts.append("Recent session work:\n" + "\n".join(f"- {s}" for s in prior_summaries))
+    parts.append(f"User request:\n{user_request}")
+    prompt = "\n\n".join(parts)
 
     result = run_tool_loop(
         messages=[Message(role="user", content=prompt)],
@@ -84,10 +92,14 @@ def create_plan(
     inspection: str,
     prior_summaries: list[str] | None,
     client: LLMClient,
+    project_brief: str = "",
+    request_kind: str = "new_task",
     telemetry: TelemetryLogger | None = None,
 ) -> tuple[Plan, TokenUsage, float]:
     """Generate a Pydantic-validated Plan from request and codebase inspection."""
-    parts = [f"## User Request\n{user_request}"]
+    parts = [f"## User Request ({request_kind})\n{user_request}"]
+    if project_brief:
+        parts.append(f"## Persisted Project Context\n{project_brief}")
     if prior_summaries:
         parts.append("## Recent Session Work\n" + "\n".join(f"- {s}" for s in prior_summaries))
     parts.append(f"## Codebase Inspection\n{inspection}")

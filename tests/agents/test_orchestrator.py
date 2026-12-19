@@ -12,6 +12,7 @@ from agent.config import AgentConfig
 from agent.core.schemas import IntentDecision, Plan, ReviewIssue, ReviewVerdict, TaskSpec
 from agent.core.state import WorkflowState
 from agent.llm.base import LLMResponse, Message, StreamCallback, TokenUsage, ToolCall
+from agent.persistence.store import ProjectStore
 from agent.tools.registry import ToolSpec
 
 
@@ -278,3 +279,53 @@ def test_orchestrator_replans_on_final_review_rejection(tmp_path: Path) -> None:
     assert result.state == WorkflowState.COMPLETED
     assert [tr.task_id for tr in result.task_results] == ["T1", "F1"]
     assert result.final_review is not None and result.final_review.approved is True
+
+
+def test_orchestrator_persists_context_and_loads_it_on_follow_up(tmp_path: Path) -> None:
+    store = ProjectStore(tmp_path)
+    plan1 = Plan(objective="Build minesweeper", tasks=[TaskSpec(id="T1", description="Create game")])
+    plan2 = Plan(objective="Add dark theme", tasks=[TaskSpec(id="T1", description="Update CSS")])
+    follow_up_intent = IntentDecision(action="proceed", request_kind="follow_up")
+    seen_prompts: list[str] = []
+
+    class _CapturingClient(_ScriptedClient):
+        def generate(self, messages, **kwargs):
+            seen_prompts.append(messages[0].content)
+            return super().generate(messages, **kwargs)
+
+    client = _CapturingClient(
+        [
+            # Run 1
+            _intent("proceed"),
+            LLMResponse(model="neon-test", text="Empty."),
+            LLMResponse(model="neon-test", text=plan1.model_dump_json(), parsed=plan1),
+            LLMResponse(model="neon-test", text="Created minesweeper."),
+            # Run 2 (fresh Orchestrator reading persisted .agent/ files)
+            LLMResponse(
+                model="neon-test",
+                text=follow_up_intent.model_dump_json(),
+                parsed=follow_up_intent,
+            ),
+            LLMResponse(model="neon-test", text="Found existing minesweeper."),
+            LLMResponse(model="neon-test", text=plan2.model_dump_json(), parsed=plan2),
+            LLMResponse(model="neon-test", text="Updated CSS to dark theme."),
+        ]
+    )
+    config = AgentConfig(project_root=tmp_path)
+    orch1 = OrchestratorAgent(
+        config=config, client=client, worker=WorkerAgent(config=config, client=client), store=store
+    )
+    r1 = orch1.run("Build minesweeper")
+    assert r1.state == WorkflowState.COMPLETED
+    assert (tmp_path / ".agent" / "project.json").exists()
+    assert (tmp_path / ".agent" / "context.json").exists()
+
+    # Simulate brand-new CLI session with a fresh OrchestratorAgent
+    orch2 = OrchestratorAgent(
+        config=config, client=client, worker=WorkerAgent(config=config, client=client), store=store
+    )
+    r2 = orch2.run("Change the design to dark mode")
+    assert r2.state == WorkflowState.COMPLETED
+    # Follow-up intent prompt received the persisted context from Run 1
+    assert "Build minesweeper" in seen_prompts[4]
+    assert "Create game" in seen_prompts[4]

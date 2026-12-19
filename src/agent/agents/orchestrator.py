@@ -25,7 +25,8 @@ from agent.core.schemas import (
 )
 from agent.core.state import InvalidPlanError, WorkflowMachine, WorkflowState
 from agent.llm.base import LLMClient, TokenUsage
-from agent.persistence.telemetry import TelemetryLogger
+from agent.persistence.store import ProjectStore
+from agent.persistence.telemetry import TelemetryLogger, estimate_cost_usd
 from agent.tools.registry import ToolRegistry, build_toolset
 
 MAX_CLARIFICATION_ROUNDS = 2
@@ -52,6 +53,7 @@ class OrchestratorAgent:
         worker: WorkerAgent,
         reviewer: ReviewerAgent | None = None,
         read_tools: ToolRegistry | None = None,
+        store: ProjectStore | None = None,
         telemetry: TelemetryLogger | None = None,
         observer: WorkflowObserver | None = None,
     ) -> None:
@@ -62,6 +64,7 @@ class OrchestratorAgent:
         self._read_tools = read_tools or build_toolset(
             "orchestrator", config.project_root, config
         )
+        self._store = store
         self._telemetry = telemetry
         self._observer = observer
 
@@ -77,10 +80,14 @@ class OrchestratorAgent:
         total_usage = TokenUsage()
         total_latency = 0.0
         request_text = user_request
+        project_brief = self._store.format_context_brief() if self._store else ""
 
         self._set_state(machine, WorkflowState.UNDERSTANDING, "Understanding request...")
         decision, u0, l0 = classify_intent(
-            user_message=request_text, client=self._client, telemetry=self._telemetry
+            user_message=request_text,
+            client=self._client,
+            project_brief=project_brief,
+            telemetry=self._telemetry,
         )
         total_usage, total_latency = add_usage(total_usage, u0), total_latency + l0
         if decision.action != "proceed":
@@ -89,7 +96,7 @@ class OrchestratorAgent:
         inspection, u1, l1 = inspect_codebase(
             user_request=request_text, prior_summaries=prior_summaries,
             config=self._config, client=self._client, read_tools=self._read_tools,
-            telemetry=self._telemetry, observer=self._observer,
+            project_brief=project_brief, telemetry=self._telemetry, observer=self._observer,
         )
         total_usage, total_latency = add_usage(total_usage, u1), total_latency + l1
 
@@ -99,6 +106,7 @@ class OrchestratorAgent:
             plan, u2, l2 = create_plan(
                 user_request=request_text, inspection=inspection,
                 prior_summaries=prior_summaries, client=self._client,
+                project_brief=project_brief, request_kind=decision.request_kind,
                 telemetry=self._telemetry,
             )
             total_usage, total_latency = add_usage(total_usage, u2), total_latency + l2
@@ -132,9 +140,14 @@ class OrchestratorAgent:
                 summary=plan.objective, usage=total_usage,
                 total_latency_ms=round(total_latency, 2),
             )
-        return self._run_execution_and_review(
-            machine, request_text, plan, total_usage, total_latency
+        result = self._run_execution_and_review(
+            machine, request_text, plan, total_usage, total_latency, project_brief
         )
+        result.estimated_cost_usd = estimate_cost_usd(
+            self._config.model, result.usage.input_tokens, result.usage.output_tokens
+        )
+        self._persist_outcome(user_request, result)
+        return result
 
     def _run_execution_and_review(
         self,
@@ -143,6 +156,7 @@ class OrchestratorAgent:
         root_plan: Plan,
         total_usage: TokenUsage,
         total_latency: float,
+        project_brief: str,
     ) -> WorkflowResult:
         """Execute tasks with task-level review, then run final acceptance review."""
         current_plan = root_plan
@@ -163,7 +177,7 @@ class OrchestratorAgent:
                 self._observer.on_plan_created(current_plan)
 
             ok, total_usage, total_latency, failed_msg = self._run_plan_tasks(
-                machine, current_plan, all_results, total_usage, total_latency
+                machine, current_plan, all_results, total_usage, total_latency, project_brief
             )
             if not ok:
                 return WorkflowResult(
@@ -214,7 +228,7 @@ class OrchestratorAgent:
 
     def _run_plan_tasks(
         self, machine: WorkflowMachine, plan: Plan, all_results: list[TaskResult],
-        total_usage: TokenUsage, total_latency: float,
+        total_usage: TokenUsage, total_latency: float, project_brief: str,
     ) -> tuple[bool, TokenUsage, float, str]:
         """Run all tasks in plan sequentially, with optional task-level review/rework."""
         total_tasks = len(plan.tasks)
@@ -226,7 +240,9 @@ class OrchestratorAgent:
             if self._observer:
                 self._observer.on_task_start(task, idx, total_tasks)
 
-            result, u_task, l_task = self._execute_and_review_task(machine, task, plan)
+            result, u_task, l_task = self._execute_and_review_task(
+                machine, task, plan, project_brief
+            )
             all_results.append(result)
             total_usage, total_latency = add_usage(total_usage, u_task), total_latency + l_task
             if self._observer:
@@ -243,10 +259,12 @@ class OrchestratorAgent:
         return True, total_usage, total_latency, ""
 
     def _execute_and_review_task(
-        self, machine: WorkflowMachine, task: TaskSpec, plan: Plan
+        self, machine: WorkflowMachine, task: TaskSpec, plan: Plan, project_brief: str
     ) -> tuple[TaskResult, TokenUsage, float]:
         """Run worker on a task, then run Reviewer + rework loop if reviewer is configured."""
-        result = self._worker.execute_task(task, plan, machine.completed_summaries)
+        result = self._worker.execute_task(
+            task, plan, machine.completed_summaries, project_brief=project_brief
+        )
         usage, latency = result.usage, result.latency_ms
         if not result.success or self._reviewer is None:
             return result, usage, latency
@@ -277,6 +295,7 @@ class OrchestratorAgent:
             rework = self._worker.execute_task(
                 task, plan, machine.completed_summaries,
                 feedback=format_review_feedback(verdict),
+                project_brief=project_brief,
             )
             usage, latency = add_usage(usage, rework.usage), latency + rework.latency_ms
             result.attempts += 1
@@ -284,6 +303,9 @@ class OrchestratorAgent:
             result.tool_calls_made += rework.tool_calls_made
             result.summary = rework.summary
             result.usage, result.latency_ms = usage, round(latency, 2)
+            result.estimated_cost_usd = estimate_cost_usd(
+                self._config.model, usage.input_tokens, usage.output_tokens
+            )
             if not rework.success:
                 result.success = False
                 return result, usage, latency
@@ -308,8 +330,18 @@ class OrchestratorAgent:
         self._set_state(machine, state, summary)
         return WorkflowResult(
             state=machine.state, objective=plan.objective if plan else "",
-            plan=plan, summary=summary, usage=usage, total_latency_ms=round(latency, 2),
+            plan=plan, summary=summary, usage=usage,
+            estimated_cost_usd=estimate_cost_usd(
+                self._config.model, usage.input_tokens, usage.output_tokens
+            ),
+            total_latency_ms=round(latency, 2),
         )
+
+    def _persist_outcome(self, user_request: str, result: WorkflowResult) -> None:
+        if self._store is None:
+            return
+        self._store.record_workflow_run(user_request, result)
+        self._store.update_from_workflow(user_request, result)
 
     def _set_state(self, machine: WorkflowMachine, state: WorkflowState, detail: str) -> None:
         machine.transition(state)

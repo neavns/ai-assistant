@@ -130,3 +130,38 @@ def test_run_tool_loop_enforces_max_turns(tmp_path: Path) -> None:
     assert result.exhausted is True
     assert result.turns == 2
     assert result.tool_calls_made == 2
+
+
+def test_run_tool_loop_injects_budget_and_repeat_warnings(tmp_path: Path) -> None:
+    config = AgentConfig(project_root=tmp_path)
+    tools = build_toolset("worker", tmp_path, config)
+    seen_messages: list[list[Message]] = []
+
+    class _CapturingClient(_ScriptedLLMClient):
+        def generate(self, messages, **kwargs):
+            seen_messages.append(list(messages))
+            return super().generate(messages, **kwargs)
+
+    same_call = LLMResponse(
+        model="neon-test",
+        tool_calls=[ToolCall(name="list_files", args={"directory": "."})],
+    )
+    client = _CapturingClient(
+        [same_call, same_call, LLMResponse(model="neon-test", text="Wrapped up cleanly.")]
+    )
+
+    result = run_tool_loop(
+        messages=[Message(role="user", content="Check files")],
+        client=client,
+        tools=tools,
+        system_instruction="Use tools.",
+        max_turns=3,
+    )
+
+    assert result.exhausted is False
+    assert result.final_text == "Wrapped up cleanly."
+    # After turn 1 (2 turns left) -> budget notice injected
+    assert "Budget notice: 2 turn(s) remaining" in seen_messages[1][-1].content
+    # After turn 2 (exact same call twice + 1 turn left) -> both warnings injected
+    assert "Loop warning" in seen_messages[2][-1].tool_results[0].output
+    assert "Budget notice: 1 turn(s) remaining" in seen_messages[2][-1].content

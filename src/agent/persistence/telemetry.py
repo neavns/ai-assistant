@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from datetime import datetime, timezone
+import os
 from pathlib import Path
 from typing import Any
 
@@ -11,6 +12,64 @@ from pydantic import BaseModel, Field
 from agent.llm.base import LLMResponse
 
 AGENT_DIR_IGNORE_ENTRY = ".agent/"
+
+# Approximate USD per 1,000,000 tokens: (input_per_1m, output_per_1m).
+# Matched by longest prefix so dated/preview variants resolve automatically.
+MODEL_PRICING_PER_1M: dict[str, tuple[float, float]] = {
+    "gemini-4-neon": (2.00, 12.00),
+    "gemini-3.1-pro": (2.00, 12.00),
+    "gemini-3.1-flash-lite": (0.25, 1.50),
+    "gemini-3-pro": (2.00, 12.00),
+    "gemini-3-flash": (0.50, 3.00),
+    "gemini-2.5-pro": (1.25, 10.00),
+    "gemini-2.5-flash-lite": (0.10, 0.40),
+    "gemini-2.5-flash": (0.30, 2.50),
+    "gemini-2.0-flash-lite": (0.075, 0.30),
+    "gemini-2.0-flash": (0.10, 0.40),
+}
+
+
+def _env_pricing_override() -> tuple[float, float] | None:
+    """Read optional AGENT_INPUT_COST_PER_1M / AGENT_OUTPUT_COST_PER_1M overrides."""
+    raw_in = os.environ.get("AGENT_INPUT_COST_PER_1M")
+    raw_out = os.environ.get("AGENT_OUTPUT_COST_PER_1M")
+    if raw_in is None or raw_out is None:
+        return None
+    try:
+        return float(raw_in), float(raw_out)
+    except ValueError:
+        return None
+
+
+def estimate_cost_usd(
+    model: str | None, input_tokens: int, output_tokens: int
+) -> float | None:
+    """Estimate USD cost for a model call from token counts, or None if unknown."""
+    override = _env_pricing_override()
+    if override is not None:
+        in_rate, out_rate = override
+        return round((input_tokens * in_rate + output_tokens * out_rate) / 1_000_000, 6)
+
+    if not model:
+        return None
+    normalized = model.lower().removeprefix("models/")
+    best_match: tuple[int, tuple[float, float]] | None = None
+    for prefix, rates in MODEL_PRICING_PER_1M.items():
+        if normalized.startswith(prefix):
+            if best_match is None or len(prefix) > best_match[0]:
+                best_match = (len(prefix), rates)
+    if best_match is None:
+        return None
+    in_rate, out_rate = best_match[1]
+    cost = (input_tokens * in_rate + output_tokens * out_rate) / 1_000_000
+    return round(cost, 6)
+
+
+def format_cost(cost_usd: float | None) -> str:
+    """Format an estimated USD cost compactly for terminal display."""
+    if cost_usd is None:
+        return "~$?"
+    return f"~${cost_usd:.4f}"
 
 
 def ensure_agent_dir(project_root: Path) -> Path:
@@ -46,6 +105,7 @@ class TelemetryEvent(BaseModel):
     input_tokens: int = 0
     output_tokens: int = 0
     total_tokens: int = 0
+    estimated_cost_usd: float | None = None
     latency_ms: float = 0.0
     prompt_version: str | None = None
     metadata: dict[str, Any] = Field(default_factory=dict)
@@ -78,6 +138,11 @@ class TelemetryLogger:
             input_tokens=response.usage.input_tokens,
             output_tokens=response.usage.output_tokens,
             total_tokens=response.usage.total_tokens,
+            estimated_cost_usd=estimate_cost_usd(
+                response.model,
+                response.usage.input_tokens,
+                response.usage.output_tokens,
+            ),
             latency_ms=response.latency_ms,
             prompt_version=prompt_version,
             metadata=metadata or {},

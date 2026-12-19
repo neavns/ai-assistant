@@ -15,6 +15,8 @@ from rich.table import Table
 
 from agent.core.schemas import Plan, ReviewVerdict, TaskResult, TaskSpec, WorkflowResult
 from agent.core.state import WorkflowState
+from agent.llm.base import TokenUsage
+from agent.persistence.telemetry import estimate_cost_usd, format_cost
 
 
 def _format_tool_args(args: dict[str, Any]) -> str:
@@ -104,10 +106,12 @@ class TerminalUI:
         """Print concise worker task completion status."""
         icon = "[green]✓[/green]" if result.success else "[bold red]✗[/bold red]"
         attempts = f", attempts={result.attempts}" if result.attempts > 1 else ""
+        u = result.usage
+        cost = format_cost(result.estimated_cost_usd)
         self._console.print(
             f"{icon} [bold]{task.id}[/bold] "
             f"[dim](tools={result.tool_calls_made}, turns={result.turns}"
-            f"{attempts}, tokens={result.usage.total_tokens})[/dim]"
+            f"{attempts}, in={u.input_tokens} out={u.output_tokens} {cost})[/dim]"
         )
 
     def on_review_verdict(self, scope: str, verdict: ReviewVerdict) -> None:
@@ -158,6 +162,14 @@ class TerminalUI:
             self._console.print()
             self._in_thought = False
 
+    def on_turn_metrics(self, model: str, usage: TokenUsage, latency_ms: float) -> None:
+        """Print compact per-turn token counts and estimated cost."""
+        cost = format_cost(estimate_cost_usd(model, usage.input_tokens, usage.output_tokens))
+        self._console.print(
+            f"  [dim]tokens: in={usage.input_tokens} out={usage.output_tokens} "
+            f"· {cost} · {latency_ms:.0f}ms[/dim]"
+        )
+
     def on_tool_start(self, name: str, args: dict[str, Any]) -> None:
         """Display each tool invocation as it runs."""
         formatted = _format_tool_args(args)
@@ -182,10 +194,11 @@ class TerminalUI:
             Panel(Markdown(result.summary or "_(done)_"), title=title, border_style=border)
         )
         usage = result.usage
+        cost = format_cost(result.estimated_cost_usd)
         self._console.print(
             f"[dim]tasks: {len(result.task_results)} · "
             f"tokens: in={usage.input_tokens} out={usage.output_tokens} "
-            f"total={usage.total_tokens} · {result.total_latency_ms:.0f}ms[/dim]"
+            f"total={usage.total_tokens} · {cost} · {result.total_latency_ms:.0f}ms[/dim]"
         )
 
     def show_info(self, message: str) -> None:

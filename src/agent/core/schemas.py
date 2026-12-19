@@ -22,6 +22,7 @@ class IntentDecision(BaseModel):
     """Lightweight triage before inspecting the codebase or planning."""
 
     action: Literal["proceed", "reply_only", "cancel"]
+    request_kind: Literal["new_task", "follow_up", "none"] = "new_task"
     reply: str = ""
 
 
@@ -73,6 +74,7 @@ class TaskResult(BaseModel):
     tool_calls_made: int = 0
     review_verdict: ReviewVerdict | None = None
     usage: TokenUsage = Field(default_factory=TokenUsage)
+    estimated_cost_usd: float | None = None
     latency_ms: float = 0.0
 
 
@@ -86,4 +88,5 @@ class WorkflowResult(BaseModel):
     final_review: ReviewVerdict | None = None
     summary: str = ""
     usage: TokenUsage = Field(default_factory=TokenUsage)
+    estimated_cost_usd: float | None = None
     total_latency_ms: float = 0.0

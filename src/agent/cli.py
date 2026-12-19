@@ -14,6 +14,7 @@ from agent.config import AgentConfig
 from agent.core.state import WorkflowState
 from agent.llm.base import LLMClient
 from agent.llm.genai import GenAIClient
+from agent.persistence.store import ProjectStore
 from agent.persistence.telemetry import TelemetryLogger
 from agent.ui import TerminalUI
 
@@ -33,15 +34,25 @@ def run_interactive_session(
     client: LLMClient,
     telemetry: TelemetryLogger,
     ui: TerminalUI,
+    store: ProjectStore | None = None,
     orchestrator: OrchestratorAgent | None = None,
     is_new: bool = False,
 ) -> None:
     """Run an interactive session delegating each request to the Orchestrator."""
+    active_store = store or ProjectStore(config.project_root)
+    if is_new:
+        active_store.reset_context()
     active_orchestrator = orchestrator or _build_orchestrator(
-        config=config, client=client, telemetry=telemetry, ui=ui
+        config=config, client=client, store=active_store, telemetry=telemetry, ui=ui
     )
     prior_summaries: list[str] = []
     ui.show_welcome(model=config.model, project_root=config.project_root, is_new=is_new)
+    existing_context = active_store.load_context()
+    if existing_context and existing_context.objective:
+        ui.show_info(
+            f"Loaded project context: {existing_context.objective} "
+            f"({len(existing_context.completed_features)} completed task(s))"
+        )
 
     while True:
         user_input = ui.prompt_user()
@@ -57,7 +68,8 @@ def run_interactive_session(
             return
         if cleaned.lower() in CLEAR_COMMANDS:
             prior_summaries.clear()
-            ui.show_info("Session context cleared.")
+            active_store.reset_context()
+            ui.show_info("Session and project context cleared.")
             continue
 
         _handle_request(
@@ -72,6 +84,7 @@ def _build_orchestrator(
     *,
     config: AgentConfig,
     client: LLMClient,
+    store: ProjectStore,
     telemetry: TelemetryLogger,
     ui: TerminalUI,
 ) -> OrchestratorAgent:
@@ -93,6 +106,7 @@ def _build_orchestrator(
         client=client,
         worker=worker,
         reviewer=reviewer,
+        store=store,
         telemetry=telemetry,
         observer=ui,
     )
