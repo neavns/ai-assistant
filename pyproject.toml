@@ -22,6 +22,7 @@ dev = [
 
 [project.scripts]
 agent = "agent.cli:app"
+agent-eval = "agent.evals.cli:app"
 
 [tool.hatch.build.targets.wheel]
 packages = ["src/agent"]

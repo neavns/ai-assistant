@@ -139,7 +139,11 @@ def _strip_json_fences(text: str) -> str:
     if stripped.startswith("```"):
         lines = stripped.splitlines()
         if lines and lines[-1].strip() == "```":
-            return "\n".join(lines[1:-1]).strip()
+            stripped = "\n".join(lines[1:-1]).strip()
+    start = stripped.find("{")
+    end = stripped.rfind("}")
+    if start != -1 and end > start:
+        return stripped[start : end + 1]
     return stripped
 
 
@@ -205,6 +209,11 @@ class HTTPLLMClient:
                     return self._read_stream(resp, start, on_thought, on_text)
                 data = json.loads(resp.read().decode("utf-8"))
                 return self._parse_response(data, response_schema, start, on_thought, on_text)
+        except urllib.error.HTTPError as exc:
+            detail = exc.read().decode("utf-8", errors="replace").strip()[:300]
+            raise RuntimeError(
+                f"HTTP {exc.code} from {self._endpoint}: {detail or exc.reason}"
+            ) from exc
         except urllib.error.URLError as exc:
             raise RuntimeError(f"HTTP LLM request to {self._endpoint} failed: {exc}") from exc
 

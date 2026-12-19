@@ -11,6 +11,7 @@ build/
 .env
 .env.local
 
-# Agent runtime metadata
+# Agent runtime metadata & eval reports
 .agent/
+.eval_results/
 .DS_Store
