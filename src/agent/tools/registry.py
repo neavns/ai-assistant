@@ -78,7 +78,10 @@ def _build_read_only_specs(project_root: Path, config: AgentConfig) -> list[Tool
     return [
         ToolSpec(
             name="read_file",
-            description="Read the contents of a text file relative to the project root.",
+            description=(
+                "Read a text file relative to project root with line numbers (`1: ...`). "
+                "Do not include the line-number prefixes when calling `edit_file`."
+            ),
             parameters={
                 "type": "object",
                 "properties": {"path": {"type": "string", "description": "Relative file path."}},

@@ -50,6 +50,9 @@ def estimate_cost_usd(
         in_rate, out_rate = override
         return round((input_tokens * in_rate + output_tokens * out_rate) / 1_000_000, 6)
 
+    if os.environ.get("AGENT_PROVIDER", "").strip().lower() == "local":
+        return 0.0
+
     if not model:
         return None
     normalized = model.lower().removeprefix("models/")

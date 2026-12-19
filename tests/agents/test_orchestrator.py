@@ -329,3 +329,32 @@ def test_orchestrator_persists_context_and_loads_it_on_follow_up(tmp_path: Path)
     # Follow-up intent prompt received the persisted context from Run 1
     assert "Build minesweeper" in seen_prompts[4]
     assert "Create game" in seen_prompts[4]
+
+
+def test_orchestrator_repairs_invalid_plan_once(tmp_path: Path) -> None:
+    bad_plan = Plan(
+        objective="Update app",
+        tasks=[TaskSpec(id="T4", description="Edit UI", dependencies=["T1"])],
+    )
+    fixed_plan = Plan(
+        objective="Update app",
+        tasks=[TaskSpec(id="T1", description="Edit UI", dependencies=[])],
+    )
+    client = _ScriptedClient(
+        [
+            _intent("proceed"),
+            LLMResponse(model="neon-test", text="Existing app."),
+            LLMResponse(model="neon-test", text=bad_plan.model_dump_json(), parsed=bad_plan),
+            LLMResponse(model="neon-test", text=fixed_plan.model_dump_json(), parsed=fixed_plan),
+            LLMResponse(model="neon-test", text="Updated UI."),
+        ]
+    )
+    config = AgentConfig(project_root=tmp_path)
+    orch = OrchestratorAgent(
+        config=config, client=client, worker=WorkerAgent(config=config, client=client)
+    )
+
+    result = orch.run("Update UI")
+
+    assert result.state == WorkflowState.COMPLETED
+    assert [tr.task_id for tr in result.task_results] == ["T1"]

@@ -11,13 +11,13 @@ from agent.tools.safety import SafetyError
 def test_write_and_read_file(tmp_path: Path) -> None:
     msg = write_file(tmp_path, "pkg/hello.py", "print('hi')\n")
     assert "Wrote" in msg
-    assert read_file(tmp_path, "pkg/hello.py", max_chars=1000) == "print('hi')\n"
+    assert read_file(tmp_path, "pkg/hello.py", max_chars=1000) == "1: print('hi')"
 
 
 def test_read_file_truncates_large_files(tmp_path: Path) -> None:
     write_file(tmp_path, "big.txt", "x" * 100)
     out = read_file(tmp_path, "big.txt", max_chars=20)
-    assert "[truncated 80 chars]" in out
+    assert "[truncated 83 chars]" in out
 
 
 def test_edit_file_replaces_unique_target(tmp_path: Path) -> None:

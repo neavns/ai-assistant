@@ -22,7 +22,10 @@ def read_file(project_root: Path, path: str, *, max_chars: int) -> str:
         content = target.read_text(encoding="utf-8")
     except UnicodeDecodeError:
         return f"Error: File is not valid UTF-8 text: {path}"
-    return truncate_output(content, max_chars)
+    numbered = "\n".join(
+        f"{idx}: {line}" for idx, line in enumerate(content.splitlines(), start=1)
+    )
+    return truncate_output(numbered, max_chars)
 
 
 def write_file(project_root: Path, path: str, content: str) -> str:

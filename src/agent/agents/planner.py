@@ -127,6 +127,23 @@ def create_fix_plan(
     return _generate_plan(prompt, client=client, telemetry=telemetry, stage="replanning")
 
 
+def repair_plan(
+    *,
+    invalid_plan: Plan,
+    error_message: str,
+    client: LLMClient,
+    telemetry: TelemetryLogger | None = None,
+) -> tuple[Plan, TokenUsage, float]:
+    """Ask the planner to fix an invalid plan (unknown dependency, cycle, or duplicate ID)."""
+    prompt = (
+        f"## Previous Invalid Plan\n{invalid_plan.model_dump_json(indent=2)}\n\n"
+        f"## Validation Error\n{error_message}\n\n"
+        "Return a corrected plan where every task has a unique ID (T1, T2, ...) and every "
+        "dependency references only an earlier task ID defined in this plan (or [] if none)."
+    )
+    return _generate_plan(prompt, client=client, telemetry=telemetry, stage="plan_repair")
+
+
 def _generate_plan(
     prompt: str,
     *,

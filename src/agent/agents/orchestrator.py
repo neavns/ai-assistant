@@ -10,6 +10,7 @@ from agent.agents.planner import (
     create_fix_plan,
     create_plan,
     inspect_codebase,
+    repair_plan,
 )
 from agent.agents.reviewer import ReviewerAgent, format_review_feedback
 from agent.agents.worker import WorkerAgent
@@ -166,13 +167,23 @@ class OrchestratorAgent:
         while True:
             try:
                 machine.load_plan(current_plan, preserve_summaries=preserve)
-            except InvalidPlanError as exc:
-                self._set_state(machine, WorkflowState.FAILED, str(exc))
-                return WorkflowResult(
-                    state=machine.state, objective=root_plan.objective, plan=current_plan,
-                    task_results=all_results, summary=f"Invalid plan: {exc}",
-                    usage=total_usage, total_latency_ms=round(total_latency, 2),
+            except InvalidPlanError as first_err:
+                current_plan, u_rep, l_rep = repair_plan(
+                    invalid_plan=current_plan,
+                    error_message=str(first_err),
+                    client=self._client,
+                    telemetry=self._telemetry,
                 )
+                total_usage, total_latency = add_usage(total_usage, u_rep), total_latency + l_rep
+                try:
+                    machine.load_plan(current_plan, preserve_summaries=preserve)
+                except InvalidPlanError as exc:
+                    self._set_state(machine, WorkflowState.FAILED, str(exc))
+                    return WorkflowResult(
+                        state=machine.state, objective=root_plan.objective, plan=current_plan,
+                        task_results=all_results, summary=f"Invalid plan: {exc}",
+                        usage=total_usage, total_latency_ms=round(total_latency, 2),
+                    )
             if self._observer:
                 self._observer.on_plan_created(current_plan)
 

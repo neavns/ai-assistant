@@ -74,6 +74,15 @@ def test_load_plan_rejects_unknown_dependency() -> None:
         WorkflowMachine().load_plan(plan)
 
 
+def test_task_spec_normalizes_placeholder_dependencies() -> None:
+    t1 = TaskSpec(id="T1", description="A", dependencies=["None", "", "null", "N/A", "[]"])
+    t2 = TaskSpec(id="T2", description="B", dependencies="T1")  # type: ignore[arg-type]
+    t3 = TaskSpec(id="T3", description="C", dependencies=['["T1", "T2"]'])
+    assert t1.dependencies == []
+    assert t2.dependencies == ["T1"]
+    assert t3.dependencies == ["T1", "T2"]
+
+
 def test_load_plan_rejects_circular_dependencies() -> None:
     plan = Plan(
         objective="Cycle",
@@ -105,3 +114,17 @@ def test_review_rework_transitions_and_retry_counters() -> None:
     assert machine.record_final_review_retry() == 1
     assert machine.can_retry_final_review(limit=1) is False
     machine.transition(WorkflowState.PLANNING)
+
+
+def test_load_plan_allows_dependencies_already_completed_in_prior_plan() -> None:
+    machine = WorkflowMachine()
+    machine.load_plan(Plan(objective="Initial", tasks=[TaskSpec(id="T1", description="A")]))
+    machine.mark_completed("T1", "Done A")
+
+    fix_plan = Plan(
+        objective="Fix",
+        tasks=[TaskSpec(id="T4", description="Fix A", dependencies=["T1"])],
+    )
+    machine.load_plan(fix_plan, preserve_summaries=True)
+    ready = machine.next_ready_task()
+    assert ready is not None and ready.id == "T4"

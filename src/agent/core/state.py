@@ -120,7 +120,8 @@ class WorkflowMachine:
 
     def load_plan(self, plan: Plan, *, preserve_summaries: bool = False) -> None:
         """Validate task IDs/dependencies/acyclic graph and register tasks."""
-        _validate_plan_dependencies(plan)
+        completed_ids = set(self.completed_summaries) if preserve_summaries else set()
+        _validate_plan_dependencies(plan, satisfied_ids=completed_ids)
         self.plan = plan
         self.task_statuses = {task.id: TaskStatus.PENDING for task in plan.tasks}
         self.task_retries = {task.id: 0 for task in plan.tasks}
@@ -136,6 +137,7 @@ class WorkflowMachine:
                 continue
             if all(
                 self.task_statuses.get(dep) == TaskStatus.COMPLETED
+                or dep in self.completed_summaries
                 for dep in task.dependencies
             ):
                 return task
@@ -171,8 +173,11 @@ class WorkflowMachine:
         )
 
 
-def _validate_plan_dependencies(plan: Plan) -> None:
+def _validate_plan_dependencies(
+    plan: Plan, *, satisfied_ids: set[str] | None = None
+) -> None:
     """Ensure unique task IDs, valid dependency references, and no cycles."""
+    already_done = satisfied_ids or set()
     by_id: dict[str, TaskSpec] = {}
     for task in plan.tasks:
         if task.id in by_id:
@@ -181,21 +186,25 @@ def _validate_plan_dependencies(plan: Plan) -> None:
 
     for task in plan.tasks:
         for dep in task.dependencies:
-            if dep not in by_id:
+            if dep not in by_id and dep not in already_done:
                 raise InvalidPlanError(
                     f"Task '{task.id}' depends on unknown task '{dep}'."
                 )
 
-    _check_acyclic(by_id)
+    _check_acyclic(by_id, already_done)
 
 
-def _check_acyclic(by_id: dict[str, TaskSpec]) -> None:
+def _check_acyclic(by_id: dict[str, TaskSpec], already_done: set[str]) -> None:
     """Detect dependency cycles using Kahn's topological sort."""
-    in_degree = {tid: len(task.dependencies) for tid, task in by_id.items()}
+    in_degree = {
+        tid: sum(1 for dep in task.dependencies if dep not in already_done)
+        for tid, task in by_id.items()
+    }
     dependents: dict[str, list[str]] = {tid: [] for tid in by_id}
     for tid, task in by_id.items():
         for dep in task.dependencies:
-            dependents[dep].append(tid)
+            if dep not in already_done:
+                dependents[dep].append(tid)
 
     ready = [tid for tid, deg in in_degree.items() if deg == 0]
     visited = 0

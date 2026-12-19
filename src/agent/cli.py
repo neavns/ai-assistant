@@ -10,10 +10,11 @@ import typer
 from agent.agents.orchestrator import OrchestratorAgent
 from agent.agents.reviewer import ReviewerAgent
 from agent.agents.worker import WorkerAgent
-from agent.config import AgentConfig
+from agent.config import AgentConfig, ProviderType
 from agent.core.state import WorkflowState
 from agent.llm.base import LLMClient
 from agent.llm.genai import GenAIClient
+from agent.llm.http_client import HTTPLLMClient
 from agent.persistence.store import ProjectStore
 from agent.persistence.telemetry import TelemetryLogger
 from agent.ui import TerminalUI
@@ -135,6 +136,13 @@ def _handle_request(
     ui.show_workflow_result(result)
 
 
+def _build_client(config: AgentConfig) -> LLMClient:
+    """Instantiate the configured LLM backend (Google GenAI or local HTTP server)."""
+    if config.provider == "local":
+        return HTTPLLMClient(config)
+    return GenAIClient(config)
+
+
 @app.command()
 def main(
     project: Annotated[
@@ -149,12 +157,22 @@ def main(
         str | None,
         typer.Option("--model", "-m", help="Override the configured model ID."),
     ] = None,
+    provider: Annotated[
+        ProviderType | None,
+        typer.Option("--provider", help="LLM backend: genai or local."),
+    ] = None,
+    base_url: Annotated[
+        str | None,
+        typer.Option("--base-url", help="Base URL for a local HTTP LLM server."),
+    ] = None,
 ) -> None:
     """Start the interactive coding assistant."""
     ui = TerminalUI()
-    config = AgentConfig.from_env(project_root=project, model=model)
+    config = AgentConfig.from_env(
+        project_root=project, model=model, provider=provider, base_url=base_url
+    )
     try:
-        client = GenAIClient(config)
+        client = _build_client(config)
     except ValueError as exc:
         ui.show_error(str(exc))
         raise typer.Exit(code=1) from exc

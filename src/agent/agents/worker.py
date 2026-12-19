@@ -24,7 +24,10 @@ def _build_task_prompt(
         f"## Assigned Task ({task.id})\n{task.description}",
     ]
     if project_brief:
-        sections.append(f"## Project Context\n{project_brief}")
+        sections.append(
+            "## Historical Project Context (background only — current task and actual files "
+            f"on disk always take precedence)\n{project_brief}"
+        )
     if plan.acceptance_criteria:
         criteria = "\n".join(f"- {item}" for item in plan.acceptance_criteria)
         sections.append(f"## Acceptance Criteria\n{criteria}")

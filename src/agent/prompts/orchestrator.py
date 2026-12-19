@@ -1,6 +1,6 @@
 """Versioned prompt templates for the Orchestrator agent."""
 
-PROMPT_VERSION = "1.3"
+PROMPT_VERSION = "1.5"
 
 INTENT_SYSTEM_PROMPT = (
     "You triage the user's message before inspecting the codebase or creating a plan.\n\n"
@@ -32,7 +32,9 @@ PLAN_SYSTEM_PROMPT = (
     "- Break the request into small, sequential, self-contained tasks (T1, T2, ...). "
     "Keep each task focused (typically 1-3 files or one cohesive concern) so a Worker can "
     "implement and verify it well within its tool-call turn budget.\n"
-    "- Each task must have a clear description and valid `dependencies` referencing earlier task IDs.\n"
+    "- Each task must have a clear description and valid `dependencies` referencing ONLY earlier "
+    "task IDs defined in THIS plan (never reference task IDs from previous runs or recent changes; "
+    "use an empty list `[]` when a task has no dependencies).\n"
     "- Include clear, testable `acceptance_criteria`.\n"
     "- Only set `needs_clarification=true` if the request is genuinely too ambiguous to proceed; "
     "for straightforward coding requests, make reasonable defaults and produce tasks.\n"

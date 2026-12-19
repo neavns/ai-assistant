@@ -2,9 +2,10 @@
 
 from __future__ import annotations
 
+import json
 from typing import Literal
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator
 
 from agent.llm.base import TokenUsage
 
@@ -26,6 +27,9 @@ class IntentDecision(BaseModel):
     reply: str = ""
 
 
+_EMPTY_DEPENDENCY_MARKERS = {"", "none", "null", "n/a", "na", "-", "[]"}
+
+
 class TaskSpec(BaseModel):
     """Single actionable task produced by the Orchestrator."""
 
@@ -35,6 +39,35 @@ class TaskSpec(BaseModel):
         default_factory=list,
         description="IDs of tasks that must complete before this task starts",
     )
+
+    @field_validator("dependencies", mode="before")
+    @classmethod
+    def _clean_dependencies(cls, value: object) -> list[str]:
+        """Normalize placeholder values like ['None'], ['[]'], or JSON-encoded lists."""
+        if value is None:
+            return []
+        raw_items = (
+            [value] if isinstance(value, str) else list(value) if isinstance(value, list) else []
+        )
+        cleaned: list[str] = []
+        for item in raw_items:
+            if item is None:
+                continue
+            text = str(item).strip()
+            if text.startswith("[") and text.endswith("]"):
+                try:
+                    nested = json.loads(text)
+                    if isinstance(nested, list):
+                        for sub in nested:
+                            sub_text = str(sub).strip()
+                            if sub_text.lower() not in _EMPTY_DEPENDENCY_MARKERS:
+                                cleaned.append(sub_text)
+                        continue
+                except json.JSONDecodeError:
+                    pass
+            if text.lower() not in _EMPTY_DEPENDENCY_MARKERS:
+                cleaned.append(text)
+        return cleaned
 
 
 class Plan(BaseModel):
