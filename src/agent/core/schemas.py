@@ -120,6 +120,8 @@ class WorkflowResult(BaseModel):
     task_results: list[TaskResult] = Field(default_factory=list)
     final_review: ReviewVerdict | None = None
     summary: str = ""
+    total_turns: int = 0
+    total_llm_calls: int = 0
     usage: TokenUsage = Field(default_factory=TokenUsage)
     estimated_cost_usd: float | None = None
     total_latency_ms: float = 0.0

@@ -1,6 +1,6 @@
 """Versioned prompt templates for the Orchestrator agent."""
 
-PROMPT_VERSION = "1.5"
+PROMPT_VERSION = "1.7"
 
 INTENT_SYSTEM_PROMPT = (
     "You triage the user's message before inspecting the codebase or creating a plan.\n\n"
@@ -19,10 +19,14 @@ INTENT_SYSTEM_PROMPT = (
 )
 
 INSPECT_SYSTEM_PROMPT = (
-    "You are the Orchestrator of a coding assistant. Your job in this step is strictly "
-    "read-only exploration: inspect the current project directory using `list_files`, "
-    "`read_file`, and `search_files` to understand the existing files, tech stack, and "
-    "structure before planning. Do NOT write or modify files. Keep your summary concise."
+    "You are the Orchestrator of a coding assistant in the read-only inspection stage. "
+    "A separate Worker agent with write tools will implement the changes in the next stage.\n\n"
+    "Rules:\n"
+    "- Inspect only existing files using `read_file`, `search_files`, or `list_files` to "
+    "understand the current structure and tech stack.\n"
+    "- NEVER write code, output full file implementations, or try to edit/create files here.\n"
+    "- Once you understand the existing files (or if none are relevant), immediately return "
+    "a concise inspection summary."
 )
 
 PLAN_SYSTEM_PROMPT = (
@@ -38,5 +42,6 @@ PLAN_SYSTEM_PROMPT = (
     "- Include clear, testable `acceptance_criteria`.\n"
     "- Only set `needs_clarification=true` if the request is genuinely too ambiguous to proceed; "
     "for straightforward coding requests, make reasonable defaults and produce tasks.\n"
-    "- Do not create unnecessary tasks for trivial requests (1-2 tasks is fine when simple)."
+    "- Do not over-fragment cohesive small changes: a single-file refactor (such as splitting one "
+    "HTML file into HTML, CSS, and JS) or simple 1-3 file change should be 1 task, not 3."
 )

@@ -13,8 +13,7 @@ from agent.agents.worker import WorkerAgent
 from agent.config import AgentConfig, ProviderType
 from agent.core.state import WorkflowState
 from agent.llm.base import LLMClient
-from agent.llm.genai import GenAIClient
-from agent.llm.http_client import HTTPLLMClient
+from agent.llm.factory import RoleClients, build_client, build_role_clients
 from agent.persistence.store import ProjectStore
 from agent.persistence.telemetry import TelemetryLogger
 from agent.ui import TerminalUI
@@ -37,6 +36,7 @@ def run_interactive_session(
     ui: TerminalUI,
     store: ProjectStore | None = None,
     orchestrator: OrchestratorAgent | None = None,
+    role_clients: RoleClients | None = None,
     is_new: bool = False,
 ) -> None:
     """Run an interactive session delegating each request to the Orchestrator."""
@@ -44,7 +44,12 @@ def run_interactive_session(
     if is_new:
         active_store.reset_context()
     active_orchestrator = orchestrator or _build_orchestrator(
-        config=config, client=client, store=active_store, telemetry=telemetry, ui=ui
+        config=config,
+        client=client,
+        role_clients=role_clients,
+        store=active_store,
+        telemetry=telemetry,
+        ui=ui,
     )
     prior_summaries: list[str] = []
     ui.show_welcome(model=config.model, project_root=config.project_root, is_new=is_new)
@@ -88,23 +93,27 @@ def _build_orchestrator(
     store: ProjectStore,
     telemetry: TelemetryLogger,
     ui: TerminalUI,
+    role_clients: RoleClients | None = None,
 ) -> OrchestratorAgent:
-    """Assemble Orchestrator, Worker, and Reviewer with role-scoped toolsets."""
+    """Assemble Orchestrator, Worker, and Reviewer with role-scoped toolsets and clients."""
+    orch_client = role_clients.orchestrator if role_clients else client
+    worker_client = role_clients.worker if role_clients else client
+    reviewer_client = role_clients.reviewer if role_clients else client
     worker = WorkerAgent(
-        config=config,
-        client=client,
+        config=config.for_role("worker"),
+        client=worker_client,
         telemetry=telemetry,
         observer=ui,
     )
     reviewer = ReviewerAgent(
-        config=config,
-        client=client,
+        config=config.for_role("reviewer"),
+        client=reviewer_client,
         telemetry=telemetry,
         observer=ui,
     )
     return OrchestratorAgent(
         config=config,
-        client=client,
+        client=orch_client,
         worker=worker,
         reviewer=reviewer,
         store=store,
@@ -138,9 +147,7 @@ def _handle_request(
 
 def _build_client(config: AgentConfig) -> LLMClient:
     """Instantiate the configured LLM backend (Google GenAI or local HTTP server)."""
-    if config.provider == "local":
-        return HTTPLLMClient(config)
-    return GenAIClient(config)
+    return build_client(config)
 
 
 @app.command()
@@ -172,7 +179,7 @@ def main(
         project_root=project, model=model, provider=provider, base_url=base_url
     )
     try:
-        client = _build_client(config)
+        role_clients = build_role_clients(config)
     except ValueError as exc:
         ui.show_error(str(exc))
         raise typer.Exit(code=1) from exc
@@ -180,7 +187,8 @@ def main(
     telemetry = TelemetryLogger(config.project_root)
     run_interactive_session(
         config=config,
-        client=client,
+        client=role_clients.orchestrator,
+        role_clients=role_clients,
         telemetry=telemetry,
         ui=ui,
         is_new=new,

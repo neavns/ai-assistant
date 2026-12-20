@@ -6,6 +6,7 @@ import re
 from pathlib import Path
 
 EXCLUDED_DIRS = {".agent", ".git", ".venv", "node_modules", "__pycache__", ".pytest_cache"}
+EXCLUDED_FILES = {".DS_Store", "Thumbs.db"}
 
 _BLOCKED_COMMAND_PATTERNS: tuple[tuple[re.Pattern[str], str], ...] = (
     (re.compile(r"\brm\s+-[a-zA-Z]*r[a-zA-Z]*f[a-zA-Z]*\s+(/|~|\.\.|\*)(?:\s|$)"), "destructive recursive delete"),
@@ -37,13 +38,15 @@ def resolve_safe_path(project_root: Path, rel_path: str) -> Path:
 
 
 def is_excluded_path(project_root: Path, path: Path) -> bool:
-    """Return True if path sits inside an excluded directory such as .agent/."""
+    """Return True if path sits inside an excluded directory or is OS junk (.DS_Store)."""
     root = project_root.resolve()
     try:
         rel_parts = path.resolve().relative_to(root).parts
     except ValueError:
         return True
-    return any(part in EXCLUDED_DIRS for part in rel_parts)
+    if any(part in EXCLUDED_DIRS for part in rel_parts):
+        return True
+    return bool(rel_parts and rel_parts[-1] in EXCLUDED_FILES)
 
 
 def truncate_output(text: str, max_chars: int) -> str:

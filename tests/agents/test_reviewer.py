@@ -10,6 +10,7 @@ from agent.config import AgentConfig
 from agent.core.schemas import Plan, ReviewIssue, ReviewVerdict, TaskSpec
 from agent.llm.base import LLMResponse, Message, StreamCallback, TokenUsage, ToolCall
 from agent.tools.registry import ToolSpec
+from agent.tools.snapshot import DiffSummary
 
 
 class _ScriptedClient:
@@ -56,10 +57,11 @@ def test_reviewer_uses_read_only_plus_shell_and_returns_verdict(tmp_path: Path) 
     )
     reviewer = ReviewerAgent(config=AgentConfig(project_root=tmp_path), client=client)
 
-    verdict, usage, _ = reviewer.review_task(plan.tasks[0], plan, "Created app.py")
+    verdict, usage, _, llm_calls = reviewer.review_task(plan.tasks[0], plan, "Created app.py")
 
     assert verdict.approved is True
     assert usage.total_tokens == 20
+    assert llm_calls == 3
     assert set(client.tool_sets_seen[0]) == {
         "read_file",
         "list_files",
@@ -78,3 +80,54 @@ def test_format_review_feedback_includes_issues_and_actions() -> None:
     text = format_review_feedback(verdict)
     assert "[high] State lost on reload." in text
     assert "Save tasks to localStorage." in text
+
+
+def test_reviewer_uses_one_shot_diff_review_when_diff_not_truncated(tmp_path: Path) -> None:
+    plan = Plan(objective="Fix bug", tasks=[TaskSpec(id="T1", description="Fix x")])
+    approved = ReviewVerdict(approved=True, summary="Diff looks clean.")
+    client = _ScriptedClient(
+        [LLMResponse(model="neon-test", text=approved.model_dump_json(), parsed=approved)]
+    )
+    reviewer = ReviewerAgent(config=AgentConfig(project_root=tmp_path), client=client)
+    diff = DiffSummary(unified_diff="-x = 1\n+x = 2", changed_files=["a.py"], deleted_files=[])
+
+    verdict, _, _, llm_calls = reviewer.review_task(
+        plan.tasks[0], plan, "Fixed x", diff_summary=diff, verify_output="Syntax checks: OK"
+    )
+
+    assert verdict.approved is True
+    assert llm_calls == 1
+    assert client.tool_sets_seen == [[]]
+
+
+def test_task_review_brief_lists_remaining_tasks_as_out_of_scope(tmp_path: Path) -> None:
+    seen_prompts: list[str] = []
+
+    class _CapturingClient(_ScriptedClient):
+        def generate(self, messages, **kwargs):
+            seen_prompts.append(messages[0].content)
+            return super().generate(messages, **kwargs)
+
+    plan = Plan(
+        objective="Add styled title",
+        acceptance_criteria=["Title exists in HTML", "Title is centered with CSS"],
+        tasks=[
+            TaskSpec(id="T1", description="Add title element in index.html"),
+            TaskSpec(id="T2", description="Add CSS styles in style.css", dependencies=["T1"]),
+        ],
+    )
+    approved = ReviewVerdict(approved=True, summary="T1 HTML looks good.")
+    client = _CapturingClient(
+        [LLMResponse(model="neon-test", text=approved.model_dump_json(), parsed=approved)]
+    )
+    reviewer = ReviewerAgent(config=AgentConfig(project_root=tmp_path), client=client)
+    diff = DiffSummary(unified_diff="+<h1>Minesweeper</h1>", changed_files=["index.html"], deleted_files=[])
+
+    verdict, _, _, _ = reviewer.review_task(
+        plan.tasks[0], plan, "Added title.", diff_summary=diff
+    )
+
+    assert verdict.approved is True
+    assert "Remaining Plan Tasks" in seen_prompts[0]
+    assert "T2" in seen_prompts[0]
+    assert "do NOT reject T1 for these" in seen_prompts[0]

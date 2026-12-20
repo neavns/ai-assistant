@@ -36,6 +36,14 @@ def _build_task_prompt(
             f"- **{tid}**: {summary}" for tid, summary in completed_summaries.items()
         )
         sections.append(f"## Completed Tasks\n{done_lines}")
+    later_tasks = [
+        t for t in plan.tasks if t.id != task.id and t.id not in completed_summaries
+    ]
+    if later_tasks:
+        later_lines = "\n".join(f"- **{t.id}**: {t.description}" for t in later_tasks)
+        sections.append(
+            f"## Later Tasks (out of scope for {task.id} — do NOT implement yet)\n{later_lines}"
+        )
     if feedback:
         sections.append(f"## Reviewer Feedback to Address\n{feedback}")
     return "\n\n".join(sections)

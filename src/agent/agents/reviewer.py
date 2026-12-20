@@ -5,6 +5,7 @@ from __future__ import annotations
 from agent.config import AgentConfig
 from agent.core.loop import LoopObserver, run_tool_loop
 from agent.core.schemas import Plan, ReviewVerdict, TaskSpec, add_usage
+from agent.core.structured import generate_structured
 from agent.llm.base import LLMClient, Message, TokenUsage
 from agent.persistence.telemetry import TelemetryLogger
 from agent.prompts.reviewer import (
@@ -14,6 +15,7 @@ from agent.prompts.reviewer import (
     TASK_VERDICT_SYSTEM_PROMPT,
 )
 from agent.tools.registry import ToolRegistry, build_toolset
+from agent.tools.snapshot import DiffSummary
 
 MAX_REVIEW_TURNS = 8
 
@@ -55,20 +57,46 @@ class ReviewerAgent:
         task: TaskSpec,
         plan: Plan,
         worker_summary: str,
-    ) -> tuple[ReviewVerdict, TokenUsage, float]:
+        *,
+        user_request: str | None = None,
+        final_check: bool = False,
+        completed_task_ids: set[str] | None = None,
+        diff_summary: DiffSummary | None = None,
+        verify_output: str = "",
+    ) -> tuple[ReviewVerdict, TokenUsage, float, int]:
         """Inspect and verify a single completed worker task."""
         criteria = "\n".join(f"- {c}" for c in plan.acceptance_criteria) or "(none)"
+        req_section = f"## Original User Request\n{user_request}\n\n" if user_request else ""
+        done_ids = completed_task_ids or set()
+        later_tasks = [t for t in plan.tasks if t.id != task.id and t.id not in done_ids]
+        later_section = ""
+        if later_tasks and not final_check:
+            later_lines = "\n".join(f"- **{t.id}**: {t.description}" for t in later_tasks)
+            later_section = (
+                f"\n\n## Remaining Plan Tasks (handled later — do NOT reject {task.id} for these)\n"
+                f"{later_lines}"
+            )
+        criteria_heading = (
+            "## Acceptance Criteria"
+            if final_check or not later_tasks
+            else "## Overall Plan Acceptance Criteria (spans all tasks — only verify what applies to this task)"
+        )
         brief = (
+            f"{req_section}"
             f"## Objective\n{plan.objective}\n\n"
-            f"## Task ({task.id})\n{task.description}\n\n"
-            f"## Acceptance Criteria\n{criteria}\n\n"
-            f"## Worker Summary\n{worker_summary}\n\n"
-            "Inspect the relevant files and run applicable tests/checks."
+            f"## Assigned Task to Verify ({task.id})\n{task.description}"
+            f"{later_section}\n\n"
+            f"{criteria_heading}\n{criteria}\n\n"
+            f"## Worker Summary\n{worker_summary}"
         )
         return self._run_review(
             brief=brief,
-            verdict_system_prompt=TASK_VERDICT_SYSTEM_PROMPT,
+            verdict_system_prompt=(
+                FINAL_VERDICT_SYSTEM_PROMPT if final_check else TASK_VERDICT_SYSTEM_PROMPT
+            ),
             stage=f"task_review:{task.id}",
+            diff_summary=diff_summary,
+            verify_output=verify_output,
         )
 
     def review_final(
@@ -76,7 +104,10 @@ class ReviewerAgent:
         user_request: str,
         plan: Plan,
         completed_summaries: dict[str, str],
-    ) -> tuple[ReviewVerdict, TokenUsage, float]:
+        *,
+        diff_summary: DiffSummary | None = None,
+        verify_output: str = "",
+    ) -> tuple[ReviewVerdict, TokenUsage, float, int]:
         """Verify the entire completed implementation against acceptance criteria."""
         criteria = "\n".join(f"- {c}" for c in plan.acceptance_criteria) or "(none)"
         work = "\n".join(f"- **{tid}**: {s}" for tid, s in completed_summaries.items())
@@ -84,13 +115,14 @@ class ReviewerAgent:
             f"## Original User Request\n{user_request}\n\n"
             f"## Objective\n{plan.objective}\n\n"
             f"## Acceptance Criteria\n{criteria}\n\n"
-            f"## Completed Tasks\n{work}\n\n"
-            "Inspect the implementation, run full tests/builds, and verify every criterion."
+            f"## Completed Tasks\n{work}"
         )
         return self._run_review(
             brief=brief,
             verdict_system_prompt=FINAL_VERDICT_SYSTEM_PROMPT,
             stage="final_review",
+            diff_summary=diff_summary,
+            verify_output=verify_output,
         )
 
     def _run_review(
@@ -99,10 +131,39 @@ class ReviewerAgent:
         brief: str,
         verdict_system_prompt: str,
         stage: str,
-    ) -> tuple[ReviewVerdict, TokenUsage, float]:
-        """Step 1: inspect with read-only + shell tools. Step 2: produce ReviewVerdict."""
+        diff_summary: DiffSummary | None = None,
+        verify_output: str = "",
+    ) -> tuple[ReviewVerdict, TokenUsage, float, int]:
+        """Use 1-shot diff+verify review when full diff is available, else inspect via tools."""
+        evidence_parts: list[str] = []
+        if diff_summary is not None:
+            evidence_parts.append(f"## Exact Unified Diff\n```diff\n{diff_summary.unified_diff}\n```")
+        if verify_output:
+            evidence_parts.append(f"## Deterministic Verification Output\n{verify_output}")
+        evidence = "\n\n".join(evidence_parts)
+
+        on_thought = self._observer.on_thought if self._observer else None
+        # 1-shot diff-grounded path: skip multi-turn inspection when diff is complete
+        if diff_summary is not None and not diff_summary.truncated:
+            verdict_prompt = f"{brief}\n\n{evidence}" if evidence else brief
+            return generate_structured(
+                client=self._client,
+                prompt=verdict_prompt,
+                system_instruction=verdict_system_prompt,
+                schema=ReviewVerdict,
+                telemetry=self._telemetry,
+                prompt_version=PROMPT_VERSION,
+                stage=stage,
+                on_thought=on_thought,
+            )
+
+        inspect_prompt = (
+            f"{brief}\n\n{evidence}\n\nInspect the relevant files and run applicable tests/checks."
+            if evidence
+            else f"{brief}\n\nInspect the relevant files and run applicable tests/checks."
+        )
         inspect = run_tool_loop(
-            messages=[Message(role="user", content=brief)],
+            messages=[Message(role="user", content=inspect_prompt)],
             client=self._client,
             tools=self._tools,
             system_instruction=REVIEW_INSPECT_SYSTEM_PROMPT,
@@ -112,22 +173,19 @@ class ReviewerAgent:
             observer=self._observer,
         )
         verdict_prompt = f"{brief}\n\n## Inspection Findings\n{inspect.final_text}"
-        response = self._client.generate(
-            [Message(role="user", content=verdict_prompt)],
+        if evidence:
+            verdict_prompt = f"{brief}\n\n{evidence}\n\n## Inspection Findings\n{inspect.final_text}"
+        verdict, v_usage, v_latency, v_calls = generate_structured(
+            client=self._client,
+            prompt=verdict_prompt,
             system_instruction=verdict_system_prompt,
-            response_schema=ReviewVerdict,
+            schema=ReviewVerdict,
+            telemetry=self._telemetry,
+            prompt_version=PROMPT_VERSION,
+            stage=stage,
+            on_thought=on_thought,
         )
-        if self._telemetry:
-            self._telemetry.log_llm_call(
-                response,
-                prompt_version=PROMPT_VERSION,
-                metadata={"stage": stage},
-            )
-        verdict = (
-            response.parsed
-            if isinstance(response.parsed, ReviewVerdict)
-            else ReviewVerdict.model_validate_json(response.text)
-        )
-        usage = add_usage(inspect.usage, response.usage)
-        latency = round(inspect.total_latency_ms + response.latency_ms, 2)
-        return verdict, usage, latency
+        usage = add_usage(inspect.usage, v_usage)
+        latency = round(inspect.total_latency_ms + v_latency, 2)
+        llm_calls = inspect.turns + v_calls
+        return verdict, usage, latency, llm_calls

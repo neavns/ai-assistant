@@ -4,22 +4,11 @@ from __future__ import annotations
 
 import sys
 
-from pydantic import BaseModel, Field
-
-
-class EvalCase(BaseModel):
-    """Single predefined coding task with fixture files and deterministic verification."""
-
-    id: str
-    name: str
-    prompt: str
-    fixture_files: dict[str, str] = Field(default_factory=dict)
-    verify_command: str
-
+from agent.evals.cases.extended import EXTENDED_CASES, EvalCase
 
 _PYTEST = f'"{sys.executable}" -m pytest -q'
 
-BUILTIN_CASES: list[EvalCase] = [
+CORE_CASES: list[EvalCase] = [
     EvalCase(
         id="create_module",
         name="Create calculator module with tests",
@@ -126,6 +115,8 @@ BUILTIN_CASES: list[EvalCase] = [
         ),
     ),
 ]
+
+BUILTIN_CASES: list[EvalCase] = [*CORE_CASES, *EXTENDED_CASES]
 
 
 def get_cases(case_ids: list[str] | None = None) -> list[EvalCase]:

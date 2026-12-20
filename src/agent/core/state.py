@@ -57,6 +57,7 @@ ALLOWED_TRANSITIONS: dict[WorkflowState, set[WorkflowState]] = {
     },
     WorkflowState.EXECUTING: {
         WorkflowState.TASK_REVIEW,
+        WorkflowState.REWORK,
         WorkflowState.NEXT_TASK,
         WorkflowState.COMPLETED,
         WorkflowState.FAILED,
@@ -70,6 +71,8 @@ ALLOWED_TRANSITIONS: dict[WorkflowState, set[WorkflowState]] = {
     },
     WorkflowState.REWORK: {
         WorkflowState.TASK_REVIEW,
+        WorkflowState.REWORK,
+        WorkflowState.NEXT_TASK,
         WorkflowState.FAILED,
         WorkflowState.CANCELLED,
     },

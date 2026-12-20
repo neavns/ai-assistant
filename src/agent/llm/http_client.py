@@ -9,16 +9,25 @@ import urllib.request
 from collections.abc import Callable, Sequence
 from typing import TYPE_CHECKING, Any
 
-from pydantic import BaseModel
+from pydantic import BaseModel, ValidationError
 
 from agent.config import AgentConfig
-from agent.llm.base import LLMResponse, Message, StreamCallback, TokenUsage, ToolCall
+from agent.llm.base import (
+    LLMResponse,
+    Message,
+    RepetitionLoopError,
+    StreamCallback,
+    TokenUsage,
+    ToolCall,
+)
 
 if TYPE_CHECKING:
     from agent.tools.registry import ToolSpec
 
 DEFAULT_HTTP_TIMEOUT = 180
+DEFAULT_STRUCTURED_MAX_TOKENS = 2048
 MAX_CONSECUTIVE_REPEAT_LINES = 4
+MAX_THOUGHT_CHARS = 3500
 TransportFn = Callable[[urllib.request.Request, int], Any]
 
 
@@ -78,6 +87,7 @@ def _build_payload(
     tools: Sequence[ToolSpec] | None,
     stream: bool,
     temperature: float | None = None,
+    max_tokens: int | None = None,
 ) -> dict[str, Any]:
     """Construct the JSON request body for /v1/chat/completions."""
     body: dict[str, Any] = {
@@ -88,6 +98,8 @@ def _build_payload(
     if temperature is not None:
         body["temperature"] = temperature
         body["frequency_penalty"] = 0.15
+    if max_tokens is not None:
+        body["max_tokens"] = max_tokens
     if stream:
         body["stream_options"] = {"include_usage": True}
     if tools:
@@ -122,16 +134,23 @@ def _parse_usage(raw_usage: dict[str, Any] | None) -> TokenUsage:
     return TokenUsage(input_tokens=in_tok, output_tokens=out_tok, total_tokens=total)
 
 
-def _parse_json_args(raw_args: Any) -> dict[str, Any]:
+def _parse_json_args(raw_args: Any, tool_name: str = "") -> tuple[dict[str, Any], str | None]:
     if isinstance(raw_args, dict):
-        return raw_args
-    if isinstance(raw_args, str) and raw_args.strip():
+        return raw_args, None
+    if isinstance(raw_args, str):
+        stripped = raw_args.strip()
+        if not stripped:
+            return {}, None
         try:
-            parsed = json.loads(raw_args)
-            return parsed if isinstance(parsed, dict) else {}
-        except json.JSONDecodeError:
-            return {}
-    return {}
+            parsed = json.loads(stripped)
+        except json.JSONDecodeError as exc:
+            label = f" for '{tool_name}'" if tool_name else ""
+            return {}, f"Malformed JSON arguments{label}: {exc.msg}"
+        if not isinstance(parsed, dict):
+            label = f" for '{tool_name}'" if tool_name else ""
+            return {}, f"Malformed JSON arguments{label}: expected JSON object."
+        return parsed, None
+    return {}, None
 
 
 def _strip_json_fences(text: str) -> str:
@@ -177,6 +196,7 @@ class HTTPLLMClient:
         self._endpoint = _resolve_endpoint(config.base_url)
         self._api_key = config.api_key
         self._temperature = config.temperature
+        self._max_tokens = config.max_tokens
         self._transport = transport or (lambda req, t: urllib.request.urlopen(req, timeout=t))
         self._timeout = timeout_seconds
 
@@ -191,7 +211,12 @@ class HTTPLLMClient:
         on_text: StreamCallback | None = None,
     ) -> LLMResponse:
         """Send chat-completions request over HTTP with optional SSE streaming."""
-        use_stream = response_schema is None and (on_thought is not None or on_text is not None)
+        use_stream = on_thought is not None or on_text is not None
+        effective_max_tokens = (
+            self._max_tokens
+            if self._max_tokens is not None
+            else (DEFAULT_STRUCTURED_MAX_TOKENS if response_schema is not None else None)
+        )
         body = _build_payload(
             model=self._model,
             messages=messages,
@@ -200,15 +225,20 @@ class HTTPLLMClient:
             tools=tools,
             stream=use_stream,
             temperature=self._temperature,
+            max_tokens=effective_max_tokens,
         )
         req = self._build_request(body)
         start = time.perf_counter()
         try:
             with self._transport(req, self._timeout) as resp:
                 if use_stream:
-                    return self._read_stream(resp, start, on_thought, on_text)
+                    return self._read_stream(resp, response_schema, start, on_thought, on_text)
                 data = json.loads(resp.read().decode("utf-8"))
                 return self._parse_response(data, response_schema, start, on_thought, on_text)
+        except TimeoutError as exc:
+            raise TimeoutError(
+                f"HTTP LLM request to {self._endpoint} timed out after {self._timeout}s"
+            ) from exc
         except urllib.error.HTTPError as exc:
             detail = exc.read().decode("utf-8", errors="replace").strip()[:300]
             raise RuntimeError(
@@ -231,12 +261,14 @@ class HTTPLLMClient:
     def _read_stream(
         self,
         resp: Any,
+        response_schema: type[BaseModel] | None,
         start: float,
         on_thought: StreamCallback | None,
         on_text: StreamCallback | None,
     ) -> LLMResponse:
         text_chunks: list[str] = []
         thought_chunks: list[str] = []
+        thought_chars = 0
         tool_buffers: dict[int, dict[str, str]] = {}
         usage = TokenUsage()
 
@@ -257,11 +289,16 @@ class HTTPLLMClient:
             thought = delta.get("reasoning_content") or delta.get("reasoning") or ""
             if thought:
                 thought_chunks.append(thought)
+                thought_chars += len(thought)
                 if on_thought:
                     on_thought(thought)
                 if _is_repeating_thought(thought_chunks):
-                    raise RuntimeError(
+                    raise RepetitionLoopError(
                         "Local model entered a repetition loop while thinking; aborted turn."
+                    )
+                if thought_chars > MAX_THOUGHT_CHARS:
+                    raise RepetitionLoopError(
+                        "Local model exceeded per-turn thinking budget; aborted turn."
                     )
             content = delta.get("content") or ""
             if content:
@@ -279,22 +316,35 @@ class HTTPLLMClient:
                 if fn.get("arguments"):
                     buf["arguments"] += fn["arguments"]
 
-        tool_calls = [
-            ToolCall(
-                name=buf["name"],
-                args=_parse_json_args(buf["arguments"]),
-                call_id=buf["id"] or f"call_{idx}",
+        tool_calls: list[ToolCall] = []
+        for idx, buf in sorted(tool_buffers.items()):
+            if not buf["name"]:
+                continue
+            args, args_err = _parse_json_args(buf["arguments"], buf["name"])
+            tool_calls.append(
+                ToolCall(
+                    name=buf["name"],
+                    args=args,
+                    call_id=buf["id"] or f"call_{idx}",
+                    raw_args_error=args_err,
+                )
             )
-            for idx, buf in sorted(tool_buffers.items())
-            if buf["name"]
-        ]
+        full_text = "".join(text_chunks)
+        parsed = None
+        if response_schema is not None and full_text.strip():
+            try:
+                parsed = response_schema.model_validate_json(_strip_json_fences(full_text))
+            except (ValidationError, ValueError):
+                parsed = None
         return LLMResponse(
-            text="".join(text_chunks),
+            text=full_text,
             thoughts="".join(thought_chunks),
             tool_calls=tool_calls,
             model=self._model,
+            provider="local",
             usage=usage,
             latency_ms=round((time.perf_counter() - start) * 1000, 2),
+            parsed=parsed,
         )
 
     def _parse_response(
@@ -313,24 +363,31 @@ class HTTPLLMClient:
         if text and on_text:
             on_text(text)
 
-        tool_calls = [
-            ToolCall(
-                name=(tc.get("function") or {}).get("name", ""),
-                args=_parse_json_args((tc.get("function") or {}).get("arguments")),
-                call_id=tc.get("id") or f"call_{idx}",
+        tool_calls: list[ToolCall] = []
+        for idx, tc in enumerate(msg.get("tool_calls") or []):
+            fn = tc.get("function") or {}
+            name = fn.get("name", "")
+            args, args_err = _parse_json_args(fn.get("arguments"), name)
+            tool_calls.append(
+                ToolCall(
+                    name=name,
+                    args=args,
+                    call_id=tc.get("id") or f"call_{idx}",
+                    raw_args_error=args_err,
+                )
             )
-            for idx, tc in enumerate(msg.get("tool_calls") or [])
-        ]
-        parsed = (
-            response_schema.model_validate_json(_strip_json_fences(text))
-            if response_schema is not None and text.strip()
-            else None
-        )
+        parsed = None
+        if response_schema is not None and text.strip():
+            try:
+                parsed = response_schema.model_validate_json(_strip_json_fences(text))
+            except (ValidationError, ValueError):
+                parsed = None
         return LLMResponse(
             text=text,
             thoughts=thoughts,
             tool_calls=tool_calls,
             model=self._model,
+            provider="local",
             usage=_parse_usage(data.get("usage")),
             latency_ms=round((time.perf_counter() - start) * 1000, 2),
             parsed=parsed,

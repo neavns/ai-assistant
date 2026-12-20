@@ -64,3 +64,29 @@ def test_from_env_local_provider_and_base_url(
     assert cfg.base_url == "http://192.168.1.50:11434/v1"
     assert cfg.model == "gemma4:e4b"
     assert cfg.temperature == 0.6
+
+
+def test_from_env_per_role_overrides_and_hybrid_cost(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    from agent.persistence.telemetry import estimate_cost_usd
+
+    monkeypatch.setenv("AGENT_PROVIDER", "genai")
+    monkeypatch.setenv("AGENT_MODEL", "gemini-2.5-flash")
+    monkeypatch.setenv("AGENT_WORKER_PROVIDER", "local")
+    monkeypatch.setenv("AGENT_WORKER_MODEL", "qwen2.5-coder:14b")
+    monkeypatch.setenv("AGENT_WORKER_TEMPERATURE", "0.1")
+
+    cfg = AgentConfig.from_env(project_root=tmp_path)
+    assert cfg.for_role("orchestrator").provider == "genai"
+    assert cfg.for_role("orchestrator").model == "gemini-2.5-flash"
+    worker_cfg = cfg.for_role("worker")
+    assert worker_cfg.provider == "local"
+    assert worker_cfg.model == "qwen2.5-coder:14b"
+    assert worker_cfg.temperature == 0.1
+    assert worker_cfg.base_url is not None
+
+    # Explicit provider overrides global AGENT_PROVIDER for hybrid cost accuracy
+    monkeypatch.setenv("AGENT_PROVIDER", "local")
+    assert estimate_cost_usd("gemini-2.5-flash", 1_000_000, 0, provider="genai") == 0.3
+    assert estimate_cost_usd("qwen2.5-coder:14b", 1_000_000, 0, provider="local") == 0.0

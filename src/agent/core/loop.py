@@ -8,12 +8,22 @@ from typing import Any, Protocol
 
 from pydantic import BaseModel, Field
 
-from agent.llm.base import LLMClient, Message, TokenUsage, ToolCall, ToolResult
-from agent.persistence.telemetry import TelemetryLogger, estimate_cost_usd
+from agent.core.context import DEFAULT_PRUNE_CHAR_THRESHOLD, prune_loop_context
+from agent.llm.base import (
+    LLMClient,
+    Message,
+    RepetitionLoopError,
+    TokenUsage,
+    ToolCall,
+    ToolResult,
+)
+from agent.persistence.telemetry import TelemetryLogger, add_costs, estimate_cost_usd
 from agent.tools.registry import ToolRegistry
 
 BUDGET_WARNING_THRESHOLD = 2
 REPEAT_CALL_THRESHOLD = 2
+RECENT_SIG_WINDOW = 8
+MAX_REPETITION_RECOVERIES = 1
 
 
 class LoopObserver(Protocol):
@@ -50,13 +60,16 @@ def run_tool_loop(
     telemetry: TelemetryLogger | None = None,
     prompt_version: str | None = None,
     observer: LoopObserver | None = None,
+    prune_char_threshold: int = DEFAULT_PRUNE_CHAR_THRESHOLD,
 ) -> LoopResult:
     """Execute model + tool turns until a final answer or max_turns is reached."""
     usage = TokenUsage()
+    total_cost: float | None = None
     total_latency_ms = 0.0
     tool_calls_made = 0
     last_model = ""
-    repeat_state: list[Any] = [None, 0]  # [last_signature, consecutive_count]
+    recent_sigs: list[tuple[str, str]] = []
+    repetition_recoveries = 0
 
     for turn in range(1, max_turns + 1):
         if observer:
@@ -69,12 +82,43 @@ def run_tool_loop(
                 on_thought=observer.on_thought if observer else None,
                 on_text=observer.on_text if observer else None,
             )
+        except RepetitionLoopError:
+            if repetition_recoveries < MAX_REPETITION_RECOVERIES and turn < max_turns:
+                repetition_recoveries += 1
+                messages.append(
+                    Message(
+                        role="user",
+                        content=(
+                            "[System notice: Your previous turn entered a repetition loop and "
+                            "was aborted. Skip long deliberation and make one concrete tool call "
+                            "or provide your final summary now.]"
+                        ),
+                    )
+                )
+                continue
+            return LoopResult(
+                final_text="Aborted: model entered a repetition loop.",
+                model=last_model,
+                turns=turn,
+                tool_calls_made=tool_calls_made,
+                usage=usage,
+                estimated_cost_usd=total_cost,
+                total_latency_ms=round(total_latency_ms, 2),
+                exhausted=True,
+            )
         finally:
             if observer:
                 observer.on_step_end()
 
         last_model = response.model
         usage = _add_usage(usage, response.usage)
+        call_cost = estimate_cost_usd(
+            response.model,
+            response.usage.input_tokens,
+            response.usage.output_tokens,
+            provider=response.provider or None,
+        )
+        total_cost = add_costs(total_cost, call_cost)
         total_latency_ms += response.latency_ms
         on_turn_metrics = getattr(observer, "on_turn_metrics", None)
         if callable(on_turn_metrics):
@@ -96,9 +140,7 @@ def run_tool_loop(
                 turns=turn,
                 tool_calls_made=tool_calls_made,
                 usage=usage,
-                estimated_cost_usd=estimate_cost_usd(
-                    last_model, usage.input_tokens, usage.output_tokens
-                ),
+                estimated_cost_usd=total_cost,
                 total_latency_ms=round(total_latency_ms, 2),
                 exhausted=False,
             )
@@ -108,11 +150,13 @@ def run_tool_loop(
             tools=tools,
             telemetry=telemetry,
             observer=observer,
-            repeat_state=repeat_state,
+            recent_sigs=recent_sigs,
         )
         tool_calls_made += len(results)
-        notice = _budget_notice(turn, max_turns)
+        has_write_tools = bool(set(tools.names) & {"write_file", "edit_file", "replace_lines"})
+        notice = _budget_notice(turn, max_turns, has_write_tools=has_write_tools)
         messages.append(Message(role="user", content=notice, tool_results=results))
+        prune_loop_context(messages, char_threshold=prune_char_threshold)
 
     return LoopResult(
         final_text=(
@@ -122,9 +166,7 @@ def run_tool_loop(
         turns=max_turns,
         tool_calls_made=tool_calls_made,
         usage=usage,
-        estimated_cost_usd=estimate_cost_usd(
-            last_model, usage.input_tokens, usage.output_tokens
-        ),
+        estimated_cost_usd=total_cost,
         total_latency_ms=round(total_latency_ms, 2),
         exhausted=True,
     )
@@ -136,32 +178,32 @@ def _execute_tool_calls(
     tools: ToolRegistry,
     telemetry: TelemetryLogger | None,
     observer: LoopObserver | None,
-    repeat_state: list[Any],
+    recent_sigs: list[tuple[str, str]],
 ) -> list[ToolResult]:
-    """Run each requested tool call sequentially, flagging repeated identical calls."""
+    """Run each requested tool call sequentially, flagging repeated or ping-pong loops."""
     results: list[ToolResult] = []
     for tc in tool_calls:
         if observer:
             observer.on_tool_start(tc.name, tc.args)
         start = time.perf_counter()
-        output, is_error = tools.execute(tc.name, tc.args)
+        if tc.raw_args_error:
+            output, is_error = f"Error: {tc.raw_args_error}", True
+        else:
+            output, is_error = tools.execute(tc.name, tc.args)
         latency_ms = round((time.perf_counter() - start) * 1000, 2)
         if telemetry:
-            telemetry.log_tool_call(tc.name, is_error=is_error, latency_ms=latency_ms)
+            meta = {"syntax_warning": True} if "— WARNING:" in output else None
+            telemetry.log_tool_call(tc.name, is_error=is_error, latency_ms=latency_ms, metadata=meta)
         if observer:
             observer.on_tool_end(tc.name, output, is_error)
 
         sig = (tc.name, json.dumps(tc.args, sort_keys=True, default=str))
-        if repeat_state[0] == sig:
-            repeat_state[1] += 1
-        else:
-            repeat_state[0] = sig
-            repeat_state[1] = 1
-        if repeat_state[1] >= REPEAT_CALL_THRESHOLD:
-            output = (
-                f"{output}\n[Loop warning: '{tc.name}' was called {repeat_state[1]} times "
-                "in a row with identical arguments. Try a different approach or wrap up.]"
-            )
+        recent_sigs.append(sig)
+        if len(recent_sigs) > RECENT_SIG_WINDOW:
+            del recent_sigs[:-RECENT_SIG_WINDOW]
+        warning = _detect_loop_warning(tc.name, recent_sigs)
+        if warning:
+            output = f"{output}\n{warning}"
 
         results.append(
             ToolResult(
@@ -174,13 +216,45 @@ def _execute_tool_calls(
     return results
 
 
-def _budget_notice(turn: int, max_turns: int) -> str:
-    """Return a wrap-up reminder when only a couple of tool turns remain."""
+def _detect_loop_warning(tool_name: str, recent_sigs: list[tuple[str, str]]) -> str:
+    """Detect consecutive identical calls (A->A) or 2-step ping-pong cycles (A->B->A->B)."""
+    if len(recent_sigs) >= REPEAT_CALL_THRESHOLD:
+        last = recent_sigs[-1]
+        consec = 0
+        for item in reversed(recent_sigs):
+            if item == last:
+                consec += 1
+            else:
+                break
+        if consec >= REPEAT_CALL_THRESHOLD:
+            return (
+                f"[Loop warning: '{tool_name}' was called {consec} times "
+                "in a row with identical arguments. Try a different approach or wrap up.]"
+            )
+    if (
+        len(recent_sigs) >= 4
+        and recent_sigs[-4:-2] == recent_sigs[-2:]
+        and recent_sigs[-1] != recent_sigs[-2]
+    ):
+        return (
+            "[Loop warning: Detected a repeating 2-step tool cycle. "
+            "Change your strategy or wrap up.]"
+        )
+    return ""
+
+
+def _budget_notice(turn: int, max_turns: int, *, has_write_tools: bool = True) -> str:
+    """Return a wrap-up reminder tailored to whether the active toolset can edit files."""
     remaining = max_turns - turn
     if 0 < remaining <= BUDGET_WARNING_THRESHOLD:
+        if has_write_tools:
+            return (
+                f"[Budget notice: {remaining} turn(s) remaining. Stop exploratory calls, "
+                "complete only essential edits, and provide your final summary.]"
+            )
         return (
-            f"[Budget notice: {remaining} turn(s) remaining. Stop exploratory calls, "
-            "complete only essential edits, and provide your final summary.]"
+            f"[Budget notice: {remaining} turn(s) remaining. Stop exploratory calls "
+            "and provide your concise read-only summary now.]"
         )
     return ""
 

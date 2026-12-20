@@ -61,7 +61,9 @@ def build_toolset(
     config: AgentConfig,
 ) -> ToolRegistry:
     """Build the role-enforced ToolRegistry per agents.md."""
-    read_only = _build_read_only_specs(project_root, config)
+    read_only = _build_read_only_specs(
+        project_root, config, include_edit_hint=(role == "worker")
+    )
     if role == "orchestrator":
         return ToolRegistry(read_only)
 
@@ -73,21 +75,47 @@ def build_toolset(
     return ToolRegistry([*read_only, *write_specs, shell_spec])
 
 
-def _build_read_only_specs(project_root: Path, config: AgentConfig) -> list[ToolSpec]:
+def _build_read_only_specs(
+    project_root: Path,
+    config: AgentConfig,
+    *,
+    include_edit_hint: bool = False,
+) -> list[ToolSpec]:
     max_chars = config.max_output_chars
+    read_desc = (
+        "Read a text file relative to project root with line numbers (`1: ...`). "
+        "Optionally specify 1-indexed inclusive `start_line` and `end_line`."
+    )
+    if include_edit_hint:
+        read_desc += (
+            " Do not include the line-number prefixes when calling `edit_file` or `replace_lines`."
+        )
     return [
         ToolSpec(
             name="read_file",
-            description=(
-                "Read a text file relative to project root with line numbers (`1: ...`). "
-                "Do not include the line-number prefixes when calling `edit_file`."
-            ),
+            description=read_desc,
             parameters={
                 "type": "object",
-                "properties": {"path": {"type": "string", "description": "Relative file path."}},
+                "properties": {
+                    "path": {"type": "string", "description": "Relative file path."},
+                    "start_line": {
+                        "type": "integer",
+                        "description": "Optional 1-indexed start line (inclusive).",
+                    },
+                    "end_line": {
+                        "type": "integer",
+                        "description": "Optional 1-indexed end line (inclusive).",
+                    },
+                },
                 "required": ["path"],
             },
-            handler=lambda path: file_tools.read_file(project_root, path, max_chars=max_chars),
+            handler=lambda path, start_line=None, end_line=None: file_tools.read_file(
+                project_root,
+                path,
+                max_chars=max_chars,
+                start_line=start_line,
+                end_line=end_line,
+            ),
         ),
         ToolSpec(
             name="list_files",
@@ -149,6 +177,26 @@ def _build_write_specs(project_root: Path) -> list[ToolSpec]:
             },
             handler=lambda path, old_text, new_text: file_tools.edit_file(
                 project_root, path, old_text, new_text
+            ),
+        ),
+        ToolSpec(
+            name="replace_lines",
+            description=(
+                "Replace a 1-indexed inclusive line range (`start_line`..`end_line`) in an "
+                "existing file with `new_text` (pass empty string to delete lines)."
+            ),
+            parameters={
+                "type": "object",
+                "properties": {
+                    "path": {"type": "string", "description": "Relative file path."},
+                    "start_line": {"type": "integer", "description": "1-indexed first line to replace."},
+                    "end_line": {"type": "integer", "description": "1-indexed last line to replace (inclusive)."},
+                    "new_text": {"type": "string", "description": "Replacement lines without line-number prefixes."},
+                },
+                "required": ["path", "start_line", "end_line", "new_text"],
+            },
+            handler=lambda path, start_line, end_line, new_text: file_tools.replace_lines(
+                project_root, path, start_line, end_line, new_text
             ),
         ),
     ]

@@ -42,7 +42,11 @@ def _env_pricing_override() -> tuple[float, float] | None:
 
 
 def estimate_cost_usd(
-    model: str | None, input_tokens: int, output_tokens: int
+    model: str | None,
+    input_tokens: int,
+    output_tokens: int,
+    *,
+    provider: str | None = None,
 ) -> float | None:
     """Estimate USD cost for a model call from token counts, or None if unknown."""
     override = _env_pricing_override()
@@ -50,7 +54,12 @@ def estimate_cost_usd(
         in_rate, out_rate = override
         return round((input_tokens * in_rate + output_tokens * out_rate) / 1_000_000, 6)
 
-    if os.environ.get("AGENT_PROVIDER", "").strip().lower() == "local":
+    resolved_provider = (
+        provider.strip().lower()
+        if provider is not None
+        else os.environ.get("AGENT_PROVIDER", "").strip().lower()
+    )
+    if resolved_provider == "local":
         return 0.0
 
     if not model:
@@ -66,6 +75,13 @@ def estimate_cost_usd(
     in_rate, out_rate = best_match[1]
     cost = (input_tokens * in_rate + output_tokens * out_rate) / 1_000_000
     return round(cost, 6)
+
+
+def add_costs(a: float | None, b: float | None) -> float | None:
+    """Sum two optional USD cost estimates without losing None when both are unknown."""
+    if a is None and b is None:
+        return None
+    return round((a or 0.0) + (b or 0.0), 6)
 
 
 def format_cost(cost_usd: float | None) -> str:
@@ -145,6 +161,7 @@ class TelemetryLogger:
                 response.model,
                 response.usage.input_tokens,
                 response.usage.output_tokens,
+                provider=response.provider or None,
             ),
             latency_ms=response.latency_ms,
             prompt_version=prompt_version,

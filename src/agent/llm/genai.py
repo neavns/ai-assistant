@@ -197,6 +197,7 @@ class GenAIClient:
             thoughts="".join(thought_chunks),
             tool_calls=tool_calls,
             model=self._model,
+            provider="genai",
             usage=usage,
             latency_ms=round((time.perf_counter() - start) * 1000, 2),
         )
@@ -226,6 +227,7 @@ class GenAIClient:
             thoughts="".join(thought_chunks),
             tool_calls=tool_calls,
             model=self._model,
+            provider="genai",
             usage=_extract_usage(raw),
             latency_ms=round((time.perf_counter() - start) * 1000, 2),
             parsed=parsed,

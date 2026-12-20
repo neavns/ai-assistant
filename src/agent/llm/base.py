@@ -13,6 +13,10 @@ if TYPE_CHECKING:
 StreamCallback = Callable[[str], None]
 
 
+class RepetitionLoopError(RuntimeError):
+    """Raised when a local model enters a degenerate thought repetition loop."""
+
+
 class TokenUsage(BaseModel):
     """Token consumption reported by a single model call."""
 
@@ -28,6 +32,7 @@ class ToolCall(BaseModel):
     args: dict[str, Any] = Field(default_factory=dict)
     call_id: str | None = None
     thought_signature: bytes | None = None
+    raw_args_error: str | None = None
 
 
 class ToolResult(BaseModel):
@@ -55,6 +60,7 @@ class LLMResponse(BaseModel):
     thoughts: str = ""
     tool_calls: list[ToolCall] = Field(default_factory=list)
     model: str
+    provider: str = ""
     usage: TokenUsage = Field(default_factory=TokenUsage)
     latency_ms: float = 0.0
     parsed: Any | None = None

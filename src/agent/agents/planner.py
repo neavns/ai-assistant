@@ -2,10 +2,13 @@
 
 from __future__ import annotations
 
+from pathlib import Path
+
 from agent.agents.reviewer import format_review_feedback
 from agent.config import AgentConfig
 from agent.core.loop import LoopObserver, run_tool_loop
 from agent.core.schemas import IntentDecision, Plan, ReviewVerdict
+from agent.core.structured import generate_structured
 from agent.llm.base import LLMClient, Message, TokenUsage
 from agent.persistence.telemetry import TelemetryLogger
 from agent.prompts.orchestrator import (
@@ -14,9 +17,22 @@ from agent.prompts.orchestrator import (
     PLAN_SYSTEM_PROMPT,
     PROMPT_VERSION,
 )
+from agent.tools.files import list_files
 from agent.tools.registry import ToolRegistry
 
 MAX_INSPECT_TURNS = 6
+
+
+def build_repo_map(project_root: Path, *, max_chars: int) -> tuple[str, bool]:
+    """Return (repo_tree_text, is_empty) without an LLM call, ignoring .gitignore-only dirs."""
+    listing = list_files(project_root, ".", max_chars=max_chars)
+    if listing == "(no files found)" or listing.startswith("Error:"):
+        return "(empty directory)", True
+    entries = [line.strip() for line in listing.splitlines() if line.strip()]
+    meaningful = [e for e in entries if e != ".gitignore"]
+    if not meaningful:
+        return "(empty directory)", True
+    return "\n".join(entries), False
 
 
 def classify_intent(
@@ -26,7 +42,7 @@ def classify_intent(
     question: str | None = None,
     project_brief: str = "",
     telemetry: TelemetryLogger | None = None,
-) -> tuple[IntentDecision, TokenUsage, float]:
+) -> tuple[IntentDecision, TokenUsage, float, int]:
     """Triage a user message or clarification answer before inspecting files."""
     parts: list[str] = []
     if project_brief:
@@ -36,21 +52,15 @@ def classify_intent(
     else:
         parts.append(f"User message:\n{user_message}")
     prompt = "\n\n".join(parts)
-    response = client.generate(
-        [Message(role="user", content=prompt)],
+    return generate_structured(
+        client=client,
+        prompt=prompt,
         system_instruction=INTENT_SYSTEM_PROMPT,
-        response_schema=IntentDecision,
+        schema=IntentDecision,
+        telemetry=telemetry,
+        prompt_version=PROMPT_VERSION,
+        stage="intent",
     )
-    if telemetry:
-        telemetry.log_llm_call(
-            response, prompt_version=PROMPT_VERSION, metadata={"stage": "intent"}
-        )
-    decision = (
-        response.parsed
-        if isinstance(response.parsed, IntentDecision)
-        else IntentDecision.model_validate_json(response.text)
-    )
-    return decision, response.usage, response.latency_ms
 
 
 def inspect_codebase(
@@ -60,12 +70,15 @@ def inspect_codebase(
     config: AgentConfig,
     client: LLMClient,
     read_tools: ToolRegistry,
+    repo_map: str = "",
     project_brief: str = "",
     telemetry: TelemetryLogger | None = None,
     observer: LoopObserver | None = None,
-) -> tuple[str, TokenUsage, float]:
+) -> tuple[str, TokenUsage, float, int]:
     """Run read-only codebase exploration before planning."""
     parts: list[str] = []
+    if repo_map:
+        parts.append(f"## Project File Tree (already listed — do not call list_files again)\n{repo_map}")
     if project_brief:
         parts.append(f"## Persisted Project Context\n{project_brief}")
     if prior_summaries:
@@ -83,7 +96,7 @@ def inspect_codebase(
         prompt_version=PROMPT_VERSION,
         observer=observer,
     )
-    return result.final_text, result.usage, result.total_latency_ms
+    return result.final_text, result.usage, result.total_latency_ms, result.turns
 
 
 def create_plan(
@@ -92,12 +105,15 @@ def create_plan(
     inspection: str,
     prior_summaries: list[str] | None,
     client: LLMClient,
+    repo_map: str = "",
     project_brief: str = "",
     request_kind: str = "new_task",
     telemetry: TelemetryLogger | None = None,
-) -> tuple[Plan, TokenUsage, float]:
+) -> tuple[Plan, TokenUsage, float, int]:
     """Generate a Pydantic-validated Plan from request and codebase inspection."""
     parts = [f"## User Request ({request_kind})\n{user_request}"]
+    if repo_map:
+        parts.append(f"## Project File Tree\n{repo_map}")
     if project_brief:
         parts.append(f"## Persisted Project Context\n{project_brief}")
     if prior_summaries:
@@ -114,7 +130,7 @@ def create_fix_plan(
     verdict: ReviewVerdict,
     client: LLMClient,
     telemetry: TelemetryLogger | None = None,
-) -> tuple[Plan, TokenUsage, float]:
+) -> tuple[Plan, TokenUsage, float, int]:
     """Generate targeted fix tasks (F1, F2, ...) after a final review rejection."""
     done = "\n".join(f"- **{tid}**: {s}" for tid, s in completed.items())
     prompt = (
@@ -133,7 +149,7 @@ def repair_plan(
     error_message: str,
     client: LLMClient,
     telemetry: TelemetryLogger | None = None,
-) -> tuple[Plan, TokenUsage, float]:
+) -> tuple[Plan, TokenUsage, float, int]:
     """Ask the planner to fix an invalid plan (unknown dependency, cycle, or duplicate ID)."""
     prompt = (
         f"## Previous Invalid Plan\n{invalid_plan.model_dump_json(indent=2)}\n\n"
@@ -150,19 +166,13 @@ def _generate_plan(
     client: LLMClient,
     telemetry: TelemetryLogger | None,
     stage: str,
-) -> tuple[Plan, TokenUsage, float]:
-    response = client.generate(
-        [Message(role="user", content=prompt)],
+) -> tuple[Plan, TokenUsage, float, int]:
+    return generate_structured(
+        client=client,
+        prompt=prompt,
         system_instruction=PLAN_SYSTEM_PROMPT,
-        response_schema=Plan,
+        schema=Plan,
+        telemetry=telemetry,
+        prompt_version=PROMPT_VERSION,
+        stage=stage,
     )
-    if telemetry:
-        telemetry.log_llm_call(
-            response, prompt_version=PROMPT_VERSION, metadata={"stage": stage}
-        )
-    plan = (
-        response.parsed
-        if isinstance(response.parsed, Plan)
-        else Plan.model_validate_json(response.text)
-    )
-    return plan, response.usage, response.latency_ms

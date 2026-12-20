@@ -139,3 +139,87 @@ def test_http_client_aborts_on_thought_repetition_loop() -> None:
 
     with pytest.raises(RuntimeError, match="repetition loop"):
         client.generate([Message(role="user", content="Fix bug")], on_thought=lambda _: None)
+
+
+def test_http_client_surfaces_malformed_tool_args_and_sends_max_tokens() -> None:
+    captured: list[dict[str, Any]] = []
+
+    def fake_transport(req: urllib.request.Request, timeout: int) -> _FakeHTTPResponse:
+        assert req.data is not None
+        captured.append(json.loads(req.data.decode("utf-8")))
+        payload = {
+            "choices": [
+                {
+                    "message": {
+                        "role": "assistant",
+                        "content": "",
+                        "tool_calls": [
+                            {
+                                "id": "tc1",
+                                "type": "function",
+                                "function": {"name": "edit_file", "arguments": "{bad json"},
+                            }
+                        ],
+                    }
+                }
+            ]
+        }
+        return _FakeHTTPResponse(json.dumps(payload).encode("utf-8"))
+
+    cfg = AgentConfig(
+        provider="local", model="qwen", base_url="http://10.0.0.5:11434/v1", max_tokens=1024
+    )
+    client = HTTPLLMClient(cfg, transport=fake_transport)
+    resp = client.generate([Message(role="user", content="Edit")])
+
+    assert captured[0]["max_tokens"] == 1024
+    assert len(resp.tool_calls) == 1
+    assert resp.tool_calls[0].raw_args_error is not None
+    assert "Malformed JSON arguments" in resp.tool_calls[0].raw_args_error
+
+
+def test_http_client_streams_structured_output_with_default_max_tokens() -> None:
+    captured: list[dict[str, Any]] = []
+    sse_lines = [
+        'data: {"choices":[{"delta":{"reasoning_content":"Reviewing diff."}}]}\n',
+        'data: {"choices":[{"delta":{"content":"{\\"objective\\": \\"Ship it\\"}"}}]}\n',
+        'data: {"choices":[],"usage":{"prompt_tokens":10,"completion_tokens":5,"total_tokens":15}}\n',
+        "data: [DONE]\n",
+    ]
+    raw_bytes = "".join(sse_lines).encode("utf-8")
+
+    def fake_transport(req: urllib.request.Request, timeout: int) -> _FakeHTTPResponse:
+        assert req.data is not None
+        captured.append(json.loads(req.data.decode("utf-8")))
+        return _FakeHTTPResponse(raw_bytes)
+
+    cfg = AgentConfig(provider="local", model="qwen", base_url="http://10.0.0.5:11434/v1")
+    client = HTTPLLMClient(cfg, transport=fake_transport)
+    thoughts: list[str] = []
+    resp = client.generate(
+        [Message(role="user", content="Review")],
+        response_schema=_SamplePlan,
+        on_thought=thoughts.append,
+    )
+
+    assert captured[0]["stream"] is True
+    assert captured[0]["max_tokens"] == 2048
+    assert thoughts == ["Reviewing diff."]
+    assert resp.parsed == _SamplePlan(objective="Ship it")
+
+
+def test_http_client_aborts_on_runaway_paraphrased_thought_length() -> None:
+    from agent.llm.base import RepetitionLoopError
+    from agent.llm.http_client import MAX_THOUGHT_CHARS
+
+    # Distinct non-repeating sentences that exceed MAX_THOUGHT_CHARS
+    sse_lines = [
+        f'data: {{"choices":[{{"delta":{{"reasoning_content":"Thought step {i}: checking file state carefully. "}}}}]}}\n'
+        for i in range(MAX_THOUGHT_CHARS // 30 + 5)
+    ]
+    raw_bytes = "".join(sse_lines).encode("utf-8")
+    cfg = AgentConfig(provider="local", model="qwen", base_url="http://10.0.0.5:11434/v1")
+    client = HTTPLLMClient(cfg, transport=lambda _req, _t: _FakeHTTPResponse(raw_bytes))
+
+    with pytest.raises(RepetitionLoopError):
+        client.generate([Message(role="user", content="Do task")], on_thought=lambda _: None)

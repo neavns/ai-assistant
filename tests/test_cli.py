@@ -109,7 +109,7 @@ def test_interactive_session_runs_orchestrated_workflow(tmp_path: Path) -> None:
     client = _FakeLLMClient(
         [
             LLMResponse(model="fake-model", text=proceed.model_dump_json(), parsed=proceed),
-            LLMResponse(model="fake-model", text="Empty dir."),
+            # Empty dir skips inspect_codebase; 1-task root plan skips duplicate FINAL_REVIEW
             LLMResponse(model="fake-model", text=plan.model_dump_json(), parsed=plan),
             LLMResponse(
                 model="fake-model",
@@ -119,10 +119,7 @@ def test_interactive_session_runs_orchestrated_workflow(tmp_path: Path) -> None:
                 usage=TokenUsage(input_tokens=5, output_tokens=3, total_tokens=8),
             ),
             LLMResponse(model="fake-model", text="Wrote hello.txt."),
-            # Task review + final review
-            LLMResponse(model="fake-model", text="Verified hello.txt."),
-            LLMResponse(model="fake-model", text=approved.model_dump_json(), parsed=approved),
-            LLMResponse(model="fake-model", text="All acceptance criteria met."),
+            # Single-task 1-shot diff review
             LLMResponse(model="fake-model", text=approved.model_dump_json(), parsed=approved),
         ]
     )

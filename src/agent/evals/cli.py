@@ -11,7 +11,6 @@ from rich.console import Console
 from rich.panel import Panel
 from rich.table import Table
 
-from agent.cli import _build_client
 from agent.config import AgentConfig, ProviderType
 from agent.core.schemas import Plan, ReviewVerdict, TaskResult, TaskSpec
 from agent.core.state import WorkflowState
@@ -25,6 +24,7 @@ from agent.evals.runner import (
     run_eval_suite,
     save_report,
 )
+from agent.llm.factory import build_role_clients
 from agent.persistence.telemetry import format_cost
 
 app = typer.Typer(
@@ -60,13 +60,23 @@ def run_command(
         Path | None,
         typer.Option("--baseline", "-b", help="Baseline report JSON to compare against."),
     ] = None,
+    runs: Annotated[
+        int,
+        typer.Option("--runs", "-r", min=1, help="Number of times to repeat each eval case."),
+    ] = 1,
+    temperature: Annotated[
+        float | None,
+        typer.Option("--temperature", help="Override sampling temperature (e.g. 0.0 for deterministic evals)."),
+    ] = None,
 ) -> None:
     """Run predefined coding evaluation cases and print a scored report."""
     console = Console()
     selected = get_cases(cases)
     config = AgentConfig.from_env(model=model, provider=provider, base_url=base_url)
+    if temperature is not None:
+        config = config.model_copy(update={"temperature": temperature})
     try:
-        client = _build_client(config)
+        role_clients = build_role_clients(config)
     except ValueError as exc:
         console.print(f"[bold red]Error:[/bold red] {exc}")
         raise typer.Exit(code=1) from exc
@@ -78,7 +88,9 @@ def run_command(
     report = run_eval_suite(
         selected,
         config=config,
-        client=client,
+        client=role_clients.orchestrator,
+        role_clients=role_clients,
+        runs=runs,
         observer=_EvalProgressObserver(console),
         on_case_start=lambda c, i, n: console.print(f"\n[bold][{i}/{n}][/bold] {c.id} — {c.name}"),
         on_case_end=lambda r: _print_case_outcome(console, r),
@@ -186,6 +198,9 @@ class _EvalProgressObserver:
         if is_error:
             first = (output.splitlines()[0] if output else "error")[:100]
             self._console.print(f"      [red]✗ {first}[/red]")
+        elif "— WARNING:" in output:
+            first = output.splitlines()[0][:120]
+            self._console.print(f"      [yellow]⚠ {first}[/yellow]")
 
 
 def _print_case_outcome(console: Console, r: object) -> None:
@@ -194,9 +209,9 @@ def _print_case_outcome(console: Console, r: object) -> None:
     assert isinstance(r, CaseEvalResult)
     badge = "[green]PASS[/green]" if r.test_passed else "[bold red]FAIL[/bold red]"
     console.print(
-        f"  {badge} [dim](state={r.workflow_state}, retries={r.retries}, "
-        f"tokens={r.usage.total_tokens}, {format_cost(r.estimated_cost_usd)}, "
-        f"{r.latency_ms:.0f}ms)[/dim]"
+        f"  {badge} [dim](state={r.workflow_state}, turns={r.total_turns}, "
+        f"retries={r.retries}, tokens={r.usage.total_tokens}, "
+        f"{format_cost(r.estimated_cost_usd)}, {r.latency_ms:.0f}ms)[/dim]"
     )
     if not r.test_passed and r.verify_output:
         preview = " | ".join(r.verify_output.strip().splitlines()[:3])[:240]
@@ -208,13 +223,14 @@ def _render_report(console: Console, report: EvalReport) -> None:
     table.add_column("Case")
     table.add_column("Result", width=8)
     table.add_column("State", width=12)
+    table.add_column("Turns", justify="right", width=7)
     table.add_column("Retries", justify="right", width=8)
     table.add_column("Tokens", justify="right", width=10)
     table.add_column("Latency", justify="right", width=10)
     for c in report.cases:
         status = "[green]PASS[/green]" if c.test_passed else "[bold red]FAIL[/bold red]"
         table.add_row(
-            c.case_id, status, c.workflow_state, str(c.retries),
+            c.case_id, status, c.workflow_state, str(c.total_turns), str(c.retries),
             str(c.usage.total_tokens), f"{c.latency_ms:.0f}ms",
         )
     console.print()
@@ -228,6 +244,7 @@ def _render_report(console: Console, report: EvalReport) -> None:
     console.print(
         f"[dim]prompts: orch={report.orchestrator_prompt_version} "
         f"worker={report.worker_prompt_version} rev={report.reviewer_prompt_version} · "
+        f"avg_turns={report.avg_turns_per_case:.1f} ({report.total_llm_calls} calls) · "
         f"tokens={report.total_tokens} · {format_cost(report.estimated_cost_usd)} · "
         f"{report.total_latency_ms:.0f}ms[/dim]"
     )
@@ -237,6 +254,7 @@ def _render_diff(console: Console, diff: BaselineDiff) -> None:
     lines = [
         f"Models: {diff.baseline_model} -> {diff.current_model}",
         f"Score delta: {diff.score_delta:+.2%}",
+        f"Turns delta: {diff.turns_delta:+d} (LLM calls: {diff.llm_calls_delta:+d})",
         f"Retries delta: {diff.retries_delta:+d}",
         f"Tokens delta: {diff.tokens_delta:+d}",
         f"Latency delta: {diff.latency_ms_delta:+.0f}ms",
