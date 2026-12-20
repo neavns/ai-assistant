@@ -15,6 +15,7 @@ from agent.config import AgentConfig, ProviderType
 from agent.core.schemas import Plan, ReviewVerdict, TaskResult, TaskSpec
 from agent.core.state import WorkflowState
 from agent.evals.cases.dataset import get_cases
+from agent.evals.dashboard import build_dashboard
 from agent.evals.metrics import aggregate_history
 from agent.evals.runner import (
     BaselineDiff,
@@ -100,6 +101,9 @@ def run_command(
     save_path = output or _default_report_path(config.model)
     save_report(report, save_path)
     console.print(f"[dim]Saved report to {save_path}[/dim]")
+    if output is None:
+        dash_path, dash_count = build_dashboard(Path(".eval_results"), Path("docs"))
+        console.print(f"[dim]Updated dashboard at {dash_path} ({dash_count} report(s))[/dim]")
 
     if baseline is not None:
         diff = compare_reports(report, load_report(baseline))
@@ -147,6 +151,26 @@ def compare_command(
     console = Console()
     diff = compare_reports(load_report(current), load_report(baseline))
     _render_diff(console, diff)
+
+
+@app.command("dashboard")
+def dashboard_command(
+    results_dir: Annotated[
+        Path,
+        typer.Option("--results-dir", help="Directory containing saved eval JSON reports."),
+    ] = Path(".eval_results"),
+    output_dir: Annotated[
+        Path,
+        typer.Option("--output-dir", "-o", help="Output directory for index.html and eval_data.json."),
+    ] = Path("docs"),
+) -> None:
+    """Build the static HTML evaluation dashboard from saved JSON reports."""
+    console = Console()
+    index_path, count = build_dashboard(results_dir, output_dir)
+    console.print(
+        f"[bold green]Built eval dashboard[/bold green] at [cyan]{index_path}[/cyan] "
+        f"[dim]({count} report(s) from {results_dir})[/dim]"
+    )
 
 
 class _EvalProgressObserver:
@@ -241,8 +265,14 @@ def _render_report(console: Console, report: EvalReport) -> None:
             border_style="green" if report.evaluation_score >= 0.75 else "yellow",
         )
     )
+    ver_parts: list[str] = []
+    if report.app_version:
+        ver_parts.append(f"v{report.app_version}")
+    if report.git_commit:
+        ver_parts.append(f"{report.git_commit}{'*' if report.git_dirty else ''}")
+    ver_prefix = f"version={' '.join(ver_parts)} · " if ver_parts else ""
     console.print(
-        f"[dim]prompts: orch={report.orchestrator_prompt_version} "
+        f"[dim]{ver_prefix}prompts: orch={report.orchestrator_prompt_version} "
         f"worker={report.worker_prompt_version} rev={report.reviewer_prompt_version} · "
         f"avg_turns={report.avg_turns_per_case:.1f} ({report.total_llm_calls} calls) · "
         f"tokens={report.total_tokens} · {format_cost(report.estimated_cost_usd)} · "

@@ -1,0 +1,272 @@
+{
+  "timestamp": "2026-12-20T17:51:06.830837+00:00",
+  "provider": "local",
+  "model": "google/gemma-4-26b-a4b",
+  "role_models": {
+    "orchestrator": "local:google/gemma-4-26b-a4b",
+    "worker": "local:google/gemma-4-26b-a4b",
+    "reviewer": "local:google/gemma-4-26b-a4b"
+  },
+  "orchestrator_prompt_version": "1.7",
+  "worker_prompt_version": "1.4",
+  "reviewer_prompt_version": "1.1",
+  "evaluation_score": 0.75,
+  "pass_rate": 0.75,
+  "task_completion_rate": 1.0,
+  "review_rejection_rate": 0.1389,
+  "total_retries": 5,
+  "total_turns": 221,
+  "avg_turns_per_case": 18.42,
+  "total_llm_calls": 221,
+  "avg_llm_calls_per_case": 18.42,
+  "total_tokens": 347502,
+  "estimated_cost_usd": 0.0,
+  "total_latency_ms": 439492.84,
+  "cases": [
+    {
+      "case_id": "create_module",
+      "case_name": "Create calculator module with tests",
+      "workflow_state": "FAILED",
+      "tasks_total": 0,
+      "tasks_completed": 0,
+      "retries": 0,
+      "review_rejections": 0,
+      "total_turns": 0,
+      "total_llm_calls": 0,
+      "test_passed": false,
+      "verify_output": "Workflow error: Local model exceeded per-turn thinking budget; aborted turn.",
+      "usage": {
+        "input_tokens": 0,
+        "output_tokens": 0,
+        "total_tokens": 0
+      },
+      "estimated_cost_usd": null,
+      "latency_ms": 0.0
+    },
+    {
+      "case_id": "fix_failing_test",
+      "case_name": "Fix a failing slugify test",
+      "workflow_state": "COMPLETED",
+      "tasks_total": 2,
+      "tasks_completed": 2,
+      "retries": 0,
+      "review_rejections": 0,
+      "total_turns": 18,
+      "total_llm_calls": 18,
+      "test_passed": true,
+      "verify_output": "exit_code: 0\nstdout:\n..                                                                       [100%]\n2 passed in 0.00s",
+      "usage": {
+        "input_tokens": 19946,
+        "output_tokens": 6079,
+        "total_tokens": 26025
+      },
+      "estimated_cost_usd": 0.0,
+      "latency_ms": 41513.56
+    },
+    {
+      "case_id": "refactor_function",
+      "case_name": "Refactor stats summary preserving behaviour",
+      "workflow_state": "COMPLETED",
+      "tasks_total": 2,
+      "tasks_completed": 2,
+      "retries": 1,
+      "review_rejections": 1,
+      "total_turns": 24,
+      "total_llm_calls": 24,
+      "test_passed": true,
+      "verify_output": "exit_code: 0\nstdout:\n..                                                                       [100%]\n2 passed in 0.00s",
+      "usage": {
+        "input_tokens": 25973,
+        "output_tokens": 7891,
+        "total_tokens": 33864
+      },
+      "estimated_cost_usd": 0.0,
+      "latency_ms": 53450.56
+    },
+    {
+      "case_id": "add_feature",
+      "case_name": "Implement delete_task feature in TodoStore",
+      "workflow_state": "COMPLETED",
+      "tasks_total": 2,
+      "tasks_completed": 2,
+      "retries": 0,
+      "review_rejections": 0,
+      "total_turns": 24,
+      "total_llm_calls": 24,
+      "test_passed": true,
+      "verify_output": "exit_code: 0\nstdout:\n..                                                                       [100%]\n2 passed in 0.00s",
+      "usage": {
+        "input_tokens": 32204,
+        "output_tokens": 5625,
+        "total_tokens": 37829
+      },
+      "estimated_cost_usd": 0.0,
+      "latency_ms": 39807.31
+    },
+    {
+      "case_id": "multi_file_python_pkg",
+      "case_name": "Create multi-file inventory package with tests",
+      "workflow_state": "FAILED",
+      "tasks_total": 0,
+      "tasks_completed": 0,
+      "retries": 0,
+      "review_rejections": 0,
+      "total_turns": 0,
+      "total_llm_calls": 0,
+      "test_passed": false,
+      "verify_output": "Workflow error: Local model exceeded per-turn thinking budget; aborted turn.",
+      "usage": {
+        "input_tokens": 0,
+        "output_tokens": 0,
+        "total_tokens": 0
+      },
+      "estimated_cost_usd": null,
+      "latency_ms": 0.0
+    },
+    {
+      "case_id": "bugfix_duration_parser",
+      "case_name": "Fix edge cases in duration parser",
+      "workflow_state": "COMPLETED",
+      "tasks_total": 2,
+      "tasks_completed": 2,
+      "retries": 1,
+      "review_rejections": 1,
+      "total_turns": 27,
+      "total_llm_calls": 27,
+      "test_passed": true,
+      "verify_output": "exit_code: 0\nstdout:\n..                                                                       [100%]\n2 passed in 0.00s",
+      "usage": {
+        "input_tokens": 22411,
+        "output_tokens": 5949,
+        "total_tokens": 28360
+      },
+      "estimated_cost_usd": 0.0,
+      "latency_ms": 40414.85
+    },
+    {
+      "case_id": "bugfix_lru_cache",
+      "case_name": "Fix eviction order in MiniLRU cache",
+      "workflow_state": "COMPLETED",
+      "tasks_total": 2,
+      "tasks_completed": 2,
+      "retries": 1,
+      "review_rejections": 1,
+      "total_turns": 25,
+      "total_llm_calls": 25,
+      "test_passed": true,
+      "verify_output": "exit_code: 0\nstdout:\n.                                                                        [100%]\n1 passed in 0.00s",
+      "usage": {
+        "input_tokens": 28675,
+        "output_tokens": 9214,
+        "total_tokens": 37889
+      },
+      "estimated_cost_usd": 0.0,
+      "latency_ms": 61619.44
+    },
+    {
+      "case_id": "refactor_report_helpers",
+      "case_name": "Refactor report formatter preserving output",
+      "workflow_state": "COMPLETED",
+      "tasks_total": 2,
+      "tasks_completed": 2,
+      "retries": 0,
+      "review_rejections": 0,
+      "total_turns": 19,
+      "total_llm_calls": 19,
+      "test_passed": true,
+      "verify_output": "exit_code: 0\nstdout:\n.                                                                        [100%]\n1 passed in 0.00s",
+      "usage": {
+        "input_tokens": 22580,
+        "output_tokens": 5894,
+        "total_tokens": 28474
+      },
+      "estimated_cost_usd": 0.0,
+      "latency_ms": 40097.57
+    },
+    {
+      "case_id": "js_esm_module",
+      "case_name": "Create vanilla JS ES module with clamp and mean",
+      "workflow_state": "COMPLETED",
+      "tasks_total": 1,
+      "tasks_completed": 1,
+      "retries": 0,
+      "review_rejections": 0,
+      "total_turns": 5,
+      "total_llm_calls": 5,
+      "test_passed": true,
+      "verify_output": "exit_code: 0",
+      "usage": {
+        "input_tokens": 4596,
+        "output_tokens": 1531,
+        "total_tokens": 6127
+      },
+      "estimated_cost_usd": 0.0,
+      "latency_ms": 10610.21
+    },
+    {
+      "case_id": "js_syntax_bugfix",
+      "case_name": "Fix JS syntax error and off-by-one bug",
+      "workflow_state": "COMPLETED",
+      "tasks_total": 1,
+      "tasks_completed": 1,
+      "retries": 0,
+      "review_rejections": 0,
+      "total_turns": 19,
+      "total_llm_calls": 19,
+      "test_passed": true,
+      "verify_output": "exit_code: 0",
+      "usage": {
+        "input_tokens": 40134,
+        "output_tokens": 5353,
+        "total_tokens": 45487
+      },
+      "estimated_cost_usd": 0.0,
+      "latency_ms": 36862.69
+    },
+    {
+      "case_id": "follow_up_add_filter",
+      "case_name": "Multi-turn: create NoteStore then add search & delete",
+      "workflow_state": "COMPLETED",
+      "tasks_total": 5,
+      "tasks_completed": 5,
+      "retries": 2,
+      "review_rejections": 2,
+      "total_turns": 60,
+      "total_llm_calls": 60,
+      "test_passed": true,
+      "verify_output": "exit_code: 0\nstdout:\n.....                                                                    [100%]\n5 passed in 0.00s",
+      "usage": {
+        "input_tokens": 86852,
+        "output_tokens": 16595,
+        "total_tokens": 103447
+      },
+      "estimated_cost_usd": 0.0,
+      "latency_ms": 115116.65
+    },
+    {
+      "case_id": "follow_up_modify_existing",
+      "case_name": "Multi-turn: extend existing formatter with alignment",
+      "workflow_state": "FAILED",
+      "tasks_total": 0,
+      "tasks_completed": 0,
+      "retries": 0,
+      "review_rejections": 0,
+      "total_turns": 0,
+      "total_llm_calls": 0,
+      "test_passed": false,
+      "verify_output": "Workflow error: Local model exceeded per-turn thinking budget; aborted turn.",
+      "usage": {
+        "input_tokens": 0,
+        "output_tokens": 0,
+        "total_tokens": 0
+      },
+      "estimated_cost_usd": null,
+      "latency_ms": 0.0
+    }
+  ],
+  "hardware": {
+    "gpu": "RTX 4090 24GB",
+    "ram": "32GB",
+    "os": "windows 11"
+  }
+}

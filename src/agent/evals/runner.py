@@ -2,12 +2,15 @@
 
 from __future__ import annotations
 
+import subprocess
 import tempfile
 from collections.abc import Callable
 from datetime import datetime, timezone
 from pathlib import Path
 
 from pydantic import BaseModel, Field
+
+from agent import __version__ as APP_VERSION
 
 from agent.agents.orchestrator import OrchestratorAgent, WorkflowObserver
 from agent.agents.reviewer import ReviewerAgent
@@ -53,6 +56,10 @@ class EvalReport(BaseModel):
     provider: str
     model: str
     role_models: dict[str, str] = Field(default_factory=dict)
+    app_version: str = ""
+    git_commit: str = ""
+    git_branch: str = ""
+    git_dirty: bool = False
     orchestrator_prompt_version: str = orch_prompts.PROMPT_VERSION
     worker_prompt_version: str = worker_prompts.PROMPT_VERSION
     reviewer_prompt_version: str = rev_prompts.PROMPT_VERSION
@@ -250,11 +257,16 @@ def _build_report(config: AgentConfig, results: list[CaseEvalResult]) -> EvalRep
         agg_usage = add_usage(agg_usage, r.usage)
         total_cost = add_costs(total_cost, r.estimated_cost_usd)
     pass_rate = round(passed / n, 4) if n else 0.0
+    git_commit, git_branch, git_dirty = _detect_git_info()
 
     return EvalReport(
         provider=config.provider,
         model=config.model,
         role_models=config.role_model_summary(),
+        app_version=APP_VERSION,
+        git_commit=git_commit,
+        git_branch=git_branch,
+        git_dirty=git_dirty,
         evaluation_score=pass_rate,
         pass_rate=pass_rate,
         task_completion_rate=round(tasks_done / tasks_total, 4) if tasks_total else 0.0,
@@ -311,3 +323,35 @@ def save_report(report: EvalReport, path: Path) -> None:
 def load_report(path: Path) -> EvalReport:
     """Load a previously saved EvalReport from JSON."""
     return EvalReport.model_validate_json(path.read_text(encoding="utf-8"))
+
+
+def _detect_git_info() -> tuple[str, str, bool]:
+    """Return (short_sha, branch, is_dirty) for the repo, or ('', '', False) if unavailable."""
+    repo_root = Path(__file__).resolve().parents[3]
+    try:
+        sha = subprocess.run(
+            ["git", "rev-parse", "--short", "HEAD"],
+            cwd=repo_root,
+            capture_output=True,
+            text=True,
+            timeout=2,
+        )
+        if sha.returncode != 0:
+            return "", "", False
+        branch = subprocess.run(
+            ["git", "rev-parse", "--abbrev-ref", "HEAD"],
+            cwd=repo_root,
+            capture_output=True,
+            text=True,
+            timeout=2,
+        )
+        dirty = subprocess.run(
+            ["git", "status", "--porcelain"],
+            cwd=repo_root,
+            capture_output=True,
+            text=True,
+            timeout=2,
+        )
+        return sha.stdout.strip(), branch.stdout.strip(), bool(dirty.stdout.strip())
+    except (OSError, subprocess.TimeoutExpired):
+        return "", "", False

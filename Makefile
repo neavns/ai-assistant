@@ -1,4 +1,4 @@
-.PHONY: help setup run eval metrics test clean
+.PHONY: help setup run eval dashboard metrics test clean
 
 VENV := .venv
 PYTHON := $(VENV)/bin/python
@@ -13,6 +13,7 @@ help:
 	@echo "  make setup                      Create .venv and install dependencies"
 	@echo "  make run [PROJECT=.] [ARGS=...] Start the interactive CLI (loads .env)"
 	@echo "  make eval [ARGS=...]            Run predefined eval suite (loads .env)"
+	@echo "  make dashboard                  Rebuild docs/index.html from .eval_results/"
 	@echo "  make metrics [PROJECT=.]        Show aggregated runtime metrics from history.jsonl"
 	@echo "  make test                       Run the pytest suite"
 	@echo "  make clean                      Remove cache files"
@@ -28,6 +29,9 @@ run:
 eval:
 	@set -a && [ -f .env ] && . ./.env; set +a; \
 	$(AGENT_EVAL) run $(ARGS)
+
+dashboard:
+	$(AGENT_EVAL) dashboard $(ARGS)
 
 metrics:
 	$(AGENT_EVAL) metrics --project "$(PROJECT)"

@@ -198,3 +198,5 @@ def test_builtin_dataset_has_12_unique_cases_and_supports_multi_turn_and_runs(
     assert [c.case_id for c in report.cases] == ["multi_turn_demo#1", "multi_turn_demo#2"]
     assert report.pass_rate == 1.0
     assert report.role_models["orchestrator"] == "genai:gemini-2.5-flash"
+    assert report.app_version == "0.1.0"
+    assert len(report.git_commit) >= 7
