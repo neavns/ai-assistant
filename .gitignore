@@ -11,6 +11,7 @@ build/
 .env
 .env.local
 
-# Agent runtime metadata
+# Agent runtime metadata & generated dashboard
 .agent/
+docs/
 .DS_Store

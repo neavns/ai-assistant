@@ -1,0 +1,271 @@
+{
+  "timestamp": "2026-12-20T19:00:41.809175+00:00",
+  "provider": "local",
+  "model": "google/gemma-4-e4b",
+  "role_models": {
+    "orchestrator": "local:google/gemma-4-e4b",
+    "worker": "local:google/gemma-4-e4b",
+    "reviewer": "local:google/gemma-4-e4b"
+  },
+  "app_version": "0.1.0",
+  "git_commit": "b70a604",
+  "git_branch": "main",
+  "git_dirty": true,
+  "orchestrator_prompt_version": "1.7",
+  "worker_prompt_version": "1.4",
+  "reviewer_prompt_version": "1.1",
+  "evaluation_score": 0.6667,
+  "pass_rate": 0.6667,
+  "task_completion_rate": 0.9048,
+  "review_rejection_rate": 0.2381,
+  "total_retries": 9,
+  "total_turns": 229,
+  "avg_turns_per_case": 19.08,
+  "total_llm_calls": 229,
+  "avg_llm_calls_per_case": 19.08,
+  "total_tokens": 538436,
+  "estimated_cost_usd": 0.0,
+  "total_latency_ms": 644865.41,
+  "cases": [
+    {
+      "case_id": "create_module",
+      "case_name": "Create calculator module with tests",
+      "workflow_state": "COMPLETED",
+      "tasks_total": 2,
+      "tasks_completed": 2,
+      "retries": 0,
+      "review_rejections": 0,
+      "total_turns": 9,
+      "total_llm_calls": 9,
+      "test_passed": true,
+      "verify_output": "exit_code: 0\nstdout:\n.....                                                                    [100%]\n5 passed in 0.00s",
+      "usage": {
+        "input_tokens": 9932,
+        "output_tokens": 3098,
+        "total_tokens": 13030
+      },
+      "estimated_cost_usd": 0.0,
+      "latency_ms": 21823.28
+    },
+    {
+      "case_id": "fix_failing_test",
+      "case_name": "Fix a failing slugify test",
+      "workflow_state": "COMPLETED",
+      "tasks_total": 1,
+      "tasks_completed": 1,
+      "retries": 1,
+      "review_rejections": 1,
+      "total_turns": 16,
+      "total_llm_calls": 16,
+      "test_passed": true,
+      "verify_output": "exit_code: 0\nstdout:\n..                                                                       [100%]\n2 passed in 0.00s",
+      "usage": {
+        "input_tokens": 15154,
+        "output_tokens": 4699,
+        "total_tokens": 19853
+      },
+      "estimated_cost_usd": 0.0,
+      "latency_ms": 32378.87
+    },
+    {
+      "case_id": "refactor_function",
+      "case_name": "Refactor stats summary preserving behaviour",
+      "workflow_state": "COMPLETED",
+      "tasks_total": 1,
+      "tasks_completed": 1,
+      "retries": 0,
+      "review_rejections": 0,
+      "total_turns": 10,
+      "total_llm_calls": 10,
+      "test_passed": true,
+      "verify_output": "exit_code: 0\nstdout:\n..                                                                       [100%]\n2 passed in 0.00s",
+      "usage": {
+        "input_tokens": 8508,
+        "output_tokens": 4229,
+        "total_tokens": 12737
+      },
+      "estimated_cost_usd": 0.0,
+      "latency_ms": 28404.98
+    },
+    {
+      "case_id": "add_feature",
+      "case_name": "Implement delete_task feature in TodoStore",
+      "workflow_state": "COMPLETED",
+      "tasks_total": 2,
+      "tasks_completed": 2,
+      "retries": 1,
+      "review_rejections": 1,
+      "total_turns": 39,
+      "total_llm_calls": 39,
+      "test_passed": true,
+      "verify_output": "exit_code: 0\nstdout:\n...                                                                      [100%]\n3 passed in 0.00s",
+      "usage": {
+        "input_tokens": 71085,
+        "output_tokens": 15836,
+        "total_tokens": 86921
+      },
+      "estimated_cost_usd": 0.0,
+      "latency_ms": 107625.07
+    },
+    {
+      "case_id": "multi_file_python_pkg",
+      "case_name": "Create multi-file inventory package with tests",
+      "workflow_state": "FAILED",
+      "tasks_total": 3,
+      "tasks_completed": 2,
+      "retries": 1,
+      "review_rejections": 2,
+      "total_turns": 21,
+      "total_llm_calls": 21,
+      "test_passed": false,
+      "verify_output": "exit_code: 5\nstdout:\n\nno tests ran in 0.00s",
+      "usage": {
+        "input_tokens": 36662,
+        "output_tokens": 10634,
+        "total_tokens": 47296
+      },
+      "estimated_cost_usd": 0.0,
+      "latency_ms": 72457.42
+    },
+    {
+      "case_id": "bugfix_duration_parser",
+      "case_name": "Fix edge cases in duration parser",
+      "workflow_state": "COMPLETED",
+      "tasks_total": 1,
+      "tasks_completed": 1,
+      "retries": 1,
+      "review_rejections": 1,
+      "total_turns": 15,
+      "total_llm_calls": 15,
+      "test_passed": true,
+      "verify_output": "exit_code: 0\nstdout:\n..                                                                       [100%]\n2 passed in 0.00s",
+      "usage": {
+        "input_tokens": 15799,
+        "output_tokens": 3216,
+        "total_tokens": 19015
+      },
+      "estimated_cost_usd": 0.0,
+      "latency_ms": 22524.58
+    },
+    {
+      "case_id": "bugfix_lru_cache",
+      "case_name": "Fix eviction order in MiniLRU cache",
+      "workflow_state": "FAILED",
+      "tasks_total": 1,
+      "tasks_completed": 0,
+      "retries": 2,
+      "review_rejections": 2,
+      "total_turns": 19,
+      "total_llm_calls": 19,
+      "test_passed": false,
+      "verify_output": "exit_code: 1\nstdout:\nF                                                                        [100%]\n=================================== FAILURES ===================================\n__________________________ test_get_refreshes_recency __________________________\n\n    def test_get_refreshes_recency():\n        c = MiniLRU(2)\n        c.put('a', 1)\n        c.put('b', 2)\n        assert c.get('a') == 1\n        c.put('c', 3)\n>       assert c.get('b') is None\nE       AssertionError: assert 2 is None\nE        +  where 2 = get('b')\nE        +    where get = <cache.MiniLRU object at 0x108c723c0>.get\n\ntest_cache.py:9: AssertionError\n=========================== short test summary info ============================\nFAILED test_cache.py::test_get_refreshes_recency - AssertionError: assert 2 i...\n1 failed in 0.01s",
+      "usage": {
+        "input_tokens": 11293,
+        "output_tokens": 2931,
+        "total_tokens": 14224
+      },
+      "estimated_cost_usd": 0.0,
+      "latency_ms": 20285.79
+    },
+    {
+      "case_id": "refactor_report_helpers",
+      "case_name": "Refactor report formatter preserving output",
+      "workflow_state": "COMPLETED",
+      "tasks_total": 2,
+      "tasks_completed": 2,
+      "retries": 0,
+      "review_rejections": 0,
+      "total_turns": 13,
+      "total_llm_calls": 13,
+      "test_passed": true,
+      "verify_output": "exit_code: 0\nstdout:\n.                                                                        [100%]\n1 passed in 0.00s",
+      "usage": {
+        "input_tokens": 11992,
+        "output_tokens": 5250,
+        "total_tokens": 17242
+      },
+      "estimated_cost_usd": 0.0,
+      "latency_ms": 35456.39
+    },
+    {
+      "case_id": "js_esm_module",
+      "case_name": "Create vanilla JS ES module with clamp and mean",
+      "workflow_state": "COMPLETED",
+      "tasks_total": 1,
+      "tasks_completed": 1,
+      "retries": 1,
+      "review_rejections": 1,
+      "total_turns": 7,
+      "total_llm_calls": 7,
+      "test_passed": true,
+      "verify_output": "exit_code: 0",
+      "usage": {
+        "input_tokens": 6819,
+        "output_tokens": 2650,
+        "total_tokens": 9469
+      },
+      "estimated_cost_usd": 0.0,
+      "latency_ms": 18472.01
+    },
+    {
+      "case_id": "js_syntax_bugfix",
+      "case_name": "Fix JS syntax error and off-by-one bug",
+      "workflow_state": "COMPLETED",
+      "tasks_total": 1,
+      "tasks_completed": 1,
+      "retries": 0,
+      "review_rejections": 0,
+      "total_turns": 7,
+      "total_llm_calls": 7,
+      "test_passed": false,
+      "verify_output": "exit_code: 1\nstderr:\nfile:///private/var/folders/77/pdn_wkf15kd_jfhr_4wjhmg40000gn/T/eval_js_syntax_bugfix_vzs6iabe/counter.js:8\n}}\n ^\n\nSyntaxError: Unexpected token '}'\n    at compileSourceTextModule (node:internal/modules/esm/utils:354:16)\n    at ModuleLoader.moduleStrategy (node:internal/modules/esm/translators:91:18)\n    at #translate (node:internal/modules/esm/loader:454:20)\n    at afterLoad (node:internal/modules/esm/loader:510:29)\n    at ModuleLoader.loadAndTranslate (node:internal/modules/esm/loader:515:12)\n    at #getOrCreateModuleJobAfterResolve (node:internal/modules/esm/loader:558:36)\n    at afterResolve (node:internal/modules/esm/loader:606:52)\n    at ModuleLoader.getOrCreateModuleJob (node:internal/modules/esm/loader:612:12)\n    at ModuleJob.syncLink (node:internal/modules/esm/module_job:162:33)\n    at ModuleJob.link (node:internal/modules/esm/module_job:252:17)\n\nNode.js v26.0.0",
+      "usage": {
+        "input_tokens": 5468,
+        "output_tokens": 2275,
+        "total_tokens": 7743
+      },
+      "estimated_cost_usd": 0.0,
+      "latency_ms": 15672.06
+    },
+    {
+      "case_id": "follow_up_add_filter",
+      "case_name": "Multi-turn: create NoteStore then add search & delete",
+      "workflow_state": "COMPLETED",
+      "tasks_total": 6,
+      "tasks_completed": 6,
+      "retries": 2,
+      "review_rejections": 2,
+      "total_turns": 73,
+      "total_llm_calls": 73,
+      "test_passed": true,
+      "verify_output": "exit_code: 0\nstdout:\n........                                                                 [100%]\n8 passed in 0.01s",
+      "usage": {
+        "input_tokens": 251664,
+        "output_tokens": 39242,
+        "total_tokens": 290906
+      },
+      "estimated_cost_usd": 0.0,
+      "latency_ms": 269764.96
+    },
+    {
+      "case_id": "follow_up_modify_existing",
+      "case_name": "Multi-turn: extend existing formatter with alignment",
+      "workflow_state": "FAILED",
+      "tasks_total": 0,
+      "tasks_completed": 0,
+      "retries": 0,
+      "review_rejections": 0,
+      "total_turns": 0,
+      "total_llm_calls": 0,
+      "test_passed": false,
+      "verify_output": "Workflow error: Local model exceeded per-turn thinking budget; aborted turn.",
+      "usage": {
+        "input_tokens": 0,
+        "output_tokens": 0,
+        "total_tokens": 0
+      },
+      "estimated_cost_usd": null,
+      "latency_ms": 0.0
+    }
+  ]
+}

@@ -1,0 +1,271 @@
+{
+  "timestamp": "2026-12-20T18:06:43.891090+00:00",
+  "provider": "local",
+  "model": "google/gemma-4-26b-a4b",
+  "role_models": {
+    "orchestrator": "local:google/gemma-4-26b-a4b",
+    "worker": "local:google/gemma-4-26b-a4b",
+    "reviewer": "local:google/gemma-4-26b-a4b"
+  },
+  "app_version": "0.1.0",
+  "git_commit": "b70a604",
+  "git_branch": "main",
+  "git_dirty": true,
+  "orchestrator_prompt_version": "1.7",
+  "worker_prompt_version": "1.4",
+  "reviewer_prompt_version": "1.1",
+  "evaluation_score": 0.6667,
+  "pass_rate": 0.6667,
+  "task_completion_rate": 0.9231,
+  "review_rejection_rate": 0.1724,
+  "total_retries": 4,
+  "total_turns": 196,
+  "avg_turns_per_case": 16.33,
+  "total_llm_calls": 196,
+  "avg_llm_calls_per_case": 16.33,
+  "total_tokens": 409470,
+  "estimated_cost_usd": 0.0,
+  "total_latency_ms": 420712.24,
+  "cases": [
+    {
+      "case_id": "create_module",
+      "case_name": "Create calculator module with tests",
+      "workflow_state": "COMPLETED",
+      "tasks_total": 1,
+      "tasks_completed": 1,
+      "retries": 1,
+      "review_rejections": 1,
+      "total_turns": 17,
+      "total_llm_calls": 17,
+      "test_passed": true,
+      "verify_output": "exit_code: 0\nstdout:\n.....                                                                    [100%]\n5 passed in 0.00s",
+      "usage": {
+        "input_tokens": 26575,
+        "output_tokens": 4704,
+        "total_tokens": 31279
+      },
+      "estimated_cost_usd": 0.0,
+      "latency_ms": 32912.95
+    },
+    {
+      "case_id": "fix_failing_test",
+      "case_name": "Fix a failing slugify test",
+      "workflow_state": "COMPLETED",
+      "tasks_total": 2,
+      "tasks_completed": 2,
+      "retries": 0,
+      "review_rejections": 0,
+      "total_turns": 16,
+      "total_llm_calls": 16,
+      "test_passed": true,
+      "verify_output": "exit_code: 0\nstdout:\n..                                                                       [100%]\n2 passed in 0.00s",
+      "usage": {
+        "input_tokens": 16051,
+        "output_tokens": 5402,
+        "total_tokens": 21453
+      },
+      "estimated_cost_usd": 0.0,
+      "latency_ms": 36412.87
+    },
+    {
+      "case_id": "refactor_function",
+      "case_name": "Refactor stats summary preserving behaviour",
+      "workflow_state": "COMPLETED",
+      "tasks_total": 2,
+      "tasks_completed": 2,
+      "retries": 1,
+      "review_rejections": 1,
+      "total_turns": 26,
+      "total_llm_calls": 26,
+      "test_passed": true,
+      "verify_output": "exit_code: 0\nstdout:\n..                                                                       [100%]\n2 passed in 0.00s",
+      "usage": {
+        "input_tokens": 27909,
+        "output_tokens": 8494,
+        "total_tokens": 36403
+      },
+      "estimated_cost_usd": 0.0,
+      "latency_ms": 57301.01
+    },
+    {
+      "case_id": "add_feature",
+      "case_name": "Implement delete_task feature in TodoStore",
+      "workflow_state": "COMPLETED",
+      "tasks_total": 2,
+      "tasks_completed": 2,
+      "retries": 0,
+      "review_rejections": 0,
+      "total_turns": 21,
+      "total_llm_calls": 21,
+      "test_passed": true,
+      "verify_output": "exit_code: 0\nstdout:\n..                                                                       [100%]\n2 passed in 0.00s",
+      "usage": {
+        "input_tokens": 27750,
+        "output_tokens": 5125,
+        "total_tokens": 32875
+      },
+      "estimated_cost_usd": 0.0,
+      "latency_ms": 35919.94
+    },
+    {
+      "case_id": "multi_file_python_pkg",
+      "case_name": "Create multi-file inventory package with tests",
+      "workflow_state": "COMPLETED",
+      "tasks_total": 1,
+      "tasks_completed": 1,
+      "retries": 1,
+      "review_rejections": 1,
+      "total_turns": 29,
+      "total_llm_calls": 29,
+      "test_passed": true,
+      "verify_output": "exit_code: 0\nstdout:\n........                                                                 [100%]\n8 passed in 0.01s",
+      "usage": {
+        "input_tokens": 71833,
+        "output_tokens": 8363,
+        "total_tokens": 80196
+      },
+      "estimated_cost_usd": 0.0,
+      "latency_ms": 58306.55
+    },
+    {
+      "case_id": "bugfix_duration_parser",
+      "case_name": "Fix edge cases in duration parser",
+      "workflow_state": "COMPLETED",
+      "tasks_total": 1,
+      "tasks_completed": 1,
+      "retries": 0,
+      "review_rejections": 0,
+      "total_turns": 15,
+      "total_llm_calls": 15,
+      "test_passed": true,
+      "verify_output": "exit_code: 0\nstdout:\n..                                                                       [100%]\n2 passed in 0.00s",
+      "usage": {
+        "input_tokens": 14087,
+        "output_tokens": 6303,
+        "total_tokens": 20390
+      },
+      "estimated_cost_usd": 0.0,
+      "latency_ms": 41397.35
+    },
+    {
+      "case_id": "bugfix_lru_cache",
+      "case_name": "Fix eviction order in MiniLRU cache",
+      "workflow_state": "FAILED",
+      "tasks_total": 0,
+      "tasks_completed": 0,
+      "retries": 0,
+      "review_rejections": 0,
+      "total_turns": 0,
+      "total_llm_calls": 0,
+      "test_passed": false,
+      "verify_output": "Workflow error: Local model exceeded per-turn thinking budget; aborted turn.",
+      "usage": {
+        "input_tokens": 0,
+        "output_tokens": 0,
+        "total_tokens": 0
+      },
+      "estimated_cost_usd": null,
+      "latency_ms": 0.0
+    },
+    {
+      "case_id": "refactor_report_helpers",
+      "case_name": "Refactor report formatter preserving output",
+      "workflow_state": "COMPLETED",
+      "tasks_total": 2,
+      "tasks_completed": 2,
+      "retries": 0,
+      "review_rejections": 0,
+      "total_turns": 19,
+      "total_llm_calls": 19,
+      "test_passed": true,
+      "verify_output": "exit_code: 0\nstdout:\n.                                                                        [100%]\n1 passed in 0.00s",
+      "usage": {
+        "input_tokens": 20922,
+        "output_tokens": 6848,
+        "total_tokens": 27770
+      },
+      "estimated_cost_usd": 0.0,
+      "latency_ms": 45877.62
+    },
+    {
+      "case_id": "js_esm_module",
+      "case_name": "Create vanilla JS ES module with clamp and mean",
+      "workflow_state": "FAILED",
+      "tasks_total": 1,
+      "tasks_completed": 0,
+      "retries": 1,
+      "review_rejections": 2,
+      "total_turns": 35,
+      "total_llm_calls": 35,
+      "test_passed": false,
+      "verify_output": "exit_code: 1\nstderr:\nnode:internal/modules/esm/resolve:271\n    throw new ERR_MODULE_NOT_FOUND(\n          ^\n\nError [ERR_MODULE_NOT_FOUND]: Cannot find module '/private/var/folders/77/pdn_wkf15kd_jfhr_4wjhmg40000gn/T/eval_js_esm_module_yu5z_rcm/mathUtils.js' imported from /private/var/folders/77/pdn_wkf15kd_jfhr_4wjhmg40000gn/T/eval_js_esm_module_yu5z_rcm/[eval1]\n    at finalizeResolution (node:internal/modules/esm/resolve:271:11)\n    at moduleResolve (node:internal/modules/esm/resolve:861:10)\n    at defaultResolve (node:internal/modules/esm/resolve:988:11)\n    at #cachedDefaultResolve (node:internal/modules/esm/loader:700:20)\n    at #resolveAndMaybeBlockOnLoaderThread (node:internal/modules/esm/loader:717:38)\n    at ModuleLoader.resolveSync (node:internal/modules/esm/loader:749:52)\n    at #resolve (node:internal/modules/esm/loader:682:17)\n    at ModuleLoader.getOrCreateModuleJob (node:internal/modules/esm/loader:602:35)\n    at ModuleJob.syncLink (node:internal/modules/esm/module_job:162:33)\n    at ModuleJob.link (node:internal/modules/esm/module_job:252:17) {\n  code: 'ERR_MODULE_NOT_FOUND',\n  url: 'file:///private/var/folders/77/pdn_wkf15kd_jfhr_4wjhmg40000gn/T/eval_js_esm_module_yu5z_rcm/mathUtils.js'\n}\n\nNode.js v26.0.0",
+      "usage": {
+        "input_tokens": 120565,
+        "output_tokens": 9841,
+        "total_tokens": 130406
+      },
+      "estimated_cost_usd": 0.0,
+      "latency_ms": 69729.62
+    },
+    {
+      "case_id": "js_syntax_bugfix",
+      "case_name": "Fix JS syntax error and off-by-one bug",
+      "workflow_state": "COMPLETED",
+      "tasks_total": 1,
+      "tasks_completed": 1,
+      "retries": 0,
+      "review_rejections": 0,
+      "total_turns": 18,
+      "total_llm_calls": 18,
+      "test_passed": true,
+      "verify_output": "exit_code: 0",
+      "usage": {
+        "input_tokens": 22274,
+        "output_tokens": 6424,
+        "total_tokens": 28698
+      },
+      "estimated_cost_usd": 0.0,
+      "latency_ms": 42854.33
+    },
+    {
+      "case_id": "follow_up_add_filter",
+      "case_name": "Multi-turn: create NoteStore then add search & delete",
+      "workflow_state": "FAILED",
+      "tasks_total": 0,
+      "tasks_completed": 0,
+      "retries": 0,
+      "review_rejections": 0,
+      "total_turns": 0,
+      "total_llm_calls": 0,
+      "test_passed": false,
+      "verify_output": "Workflow error: Local model exceeded per-turn thinking budget; aborted turn.",
+      "usage": {
+        "input_tokens": 0,
+        "output_tokens": 0,
+        "total_tokens": 0
+      },
+      "estimated_cost_usd": null,
+      "latency_ms": 0.0
+    },
+    {
+      "case_id": "follow_up_modify_existing",
+      "case_name": "Multi-turn: extend existing formatter with alignment",
+      "workflow_state": "FAILED",
+      "tasks_total": 0,
+      "tasks_completed": 0,
+      "retries": 0,
+      "review_rejections": 0,
+      "total_turns": 0,
+      "total_llm_calls": 0,
+      "test_passed": false,
+      "verify_output": "Workflow error: Local model exceeded per-turn thinking budget; aborted turn.",
+      "usage": {
+        "input_tokens": 0,
+        "output_tokens": 0,
+        "total_tokens": 0
+      },
+      "estimated_cost_usd": null,
+      "latency_ms": 0.0
+    }
+  ]
+}

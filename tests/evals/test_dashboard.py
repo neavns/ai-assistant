@@ -36,7 +36,6 @@ def test_build_dashboard_embeds_reports_and_preserves_hardware(tmp_path: Path) -
     index_path, count = build_dashboard(results, out_dir)
     assert count == 1
     assert index_path.is_file()
-    assert (out_dir / "eval_data.json").is_file()
     html = index_path.read_text(encoding="utf-8")
     assert "meta/muse-glimmer-1.5" in html
     assert "RTX 4090 24GB" in html

@@ -2,6 +2,10 @@
 
 A minimal, custom-orchestrated coding assistant in Python using `google-genai`, Pydantic, Typer, and Rich.
 
+# Evaluation dashboard
+
+[https://neavns.github.io/ai-assistant/](https://neavns.github.io/ai-assistant/)
+
 ## Current Capabilities (Phases 1–6)
 
 Runs an **Orchestrator → Worker → Reviewer** workflow with persistent project context, local or cloud models, and an automated evaluation suite:

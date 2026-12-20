@@ -32,14 +32,12 @@ def build_dashboard(
     results_dir: Path = Path(".eval_results"),
     output_dir: Path = Path("docs"),
 ) -> tuple[Path, int]:
-    """Generate docs/index.html (self-contained) and docs/eval_data.json from results_dir."""
+    """Generate a self-contained docs/index.html from JSON reports in results_dir."""
     reports = load_eval_reports(results_dir)
     output_dir.mkdir(parents=True, exist_ok=True)
 
     # Escape </script> defensively when embedding JSON in an HTML <script> tag.
     embedded_json = json.dumps(reports, indent=2).replace("</", "<\\/")
-    data_path = output_dir / "eval_data.json"
-    data_path.write_text(json.dumps(reports, indent=2) + "\n", encoding="utf-8")
 
     template = TEMPLATE_PATH.read_text(encoding="utf-8")
     html = template.replace(DATA_PLACEHOLDER, embedded_json)

@@ -161,7 +161,7 @@ def dashboard_command(
     ] = Path(".eval_results"),
     output_dir: Annotated[
         Path,
-        typer.Option("--output-dir", "-o", help="Output directory for index.html and eval_data.json."),
+        typer.Option("--output-dir", "-o", help="Output directory for index.html."),
     ] = Path("docs"),
 ) -> None:
     """Build the static HTML evaluation dashboard from saved JSON reports."""
