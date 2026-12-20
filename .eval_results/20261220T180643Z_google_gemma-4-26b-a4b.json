@@ -267,5 +267,10 @@
       "estimated_cost_usd": null,
       "latency_ms": 0.0
     }
-  ]
+  ],
+  "hardware": {
+    "gpu": "RTX 4090 24GB",
+    "ram": "32GB",
+    "os": "windows 11"
+  }
 }
