@@ -20,6 +20,7 @@ from agent.tools.registry import ToolSpec
 class _FakeLLMClient:
     def __init__(self, responses: list[LLMResponse | Exception]) -> None:
         self._responses = list(responses)
+        self.received_messages: list[list[Message]] = []
 
     def generate(
         self,
@@ -31,6 +32,7 @@ class _FakeLLMClient:
         on_thought: StreamCallback | None = None,
         on_text: StreamCallback | None = None,
     ) -> LLMResponse:
+        self.received_messages.append(list(messages))
         item = self._responses.pop(0)
         if isinstance(item, Exception):
             raise item
@@ -47,7 +49,14 @@ class _FakeUI:
         self.infos: list[str] = []
         self.errors: list[str] = []
 
-    def show_welcome(self, *, model: str, project_root: Path, is_new: bool) -> None:
+    def show_welcome(
+        self,
+        *,
+        model: str,
+        project_root: Path,
+        is_new: bool,
+        context_window: int | None = None,
+    ) -> None:
         pass
 
     def prompt_user(self) -> str | None:
@@ -133,6 +142,74 @@ def test_interactive_session_runs_orchestrated_workflow(tmp_path: Path) -> None:
     assert len(ui.plans) == 1
     assert len(ui.workflow_results) == 1
     assert ui.workflow_results[0].state == WorkflowState.COMPLETED
+    # Verbatim session transcript should exist on disk even after /clear
+    session_files = list((tmp_path / ".agent" / "sessions").glob("*.jsonl"))
+    assert len(session_files) == 1
+    assert "create hello.txt" in session_files[0].read_text(encoding="utf-8")
+
+
+def test_thoughts_persisted_verbatim_and_never_reinjected_into_prompts(tmp_path: Path) -> None:
+    proceed = IntentDecision(action="proceed")
+    plan = Plan(objective="Write hi", tasks=[TaskSpec(id="T1", description="Write hi.txt")])
+    approved = ReviewVerdict(approved=True, summary="Approved.")
+    secret_thought = "PRIVATE_RAW_THOUGHT_DO_NOT_REINJECT"
+    client = _FakeLLMClient(
+        [
+            LLMResponse(model="fake-model", text=proceed.model_dump_json(), parsed=proceed, thoughts=secret_thought),
+            LLMResponse(model="fake-model", text=plan.model_dump_json(), parsed=plan),
+            LLMResponse(
+                model="fake-model",
+                thoughts=secret_thought,
+                tool_calls=[ToolCall(name="write_file", args={"path": "hi.txt", "content": "hi"})],
+            ),
+            LLMResponse(model="fake-model", text="Done."),
+            LLMResponse(model="fake-model", text=approved.model_dump_json(), parsed=approved),
+        ]
+    )
+    config = AgentConfig(model="fake-model", api_key="key", project_root=tmp_path)
+    ui = _FakeUI(["write hi.txt", "/exit"])
+
+    run_interactive_session(config=config, client=client, telemetry=TelemetryLogger(tmp_path), ui=ui)
+
+    # Raw thoughts must be persisted on disk...
+    session_files = list((tmp_path / ".agent" / "sessions").glob("*.jsonl"))
+    assert len(session_files) == 1
+    assert secret_thought in session_files[0].read_text(encoding="utf-8")
+    # ...and must NEVER appear in any prompt sent to the model.
+    for call_msgs in client.received_messages:
+        for msg in call_msgs:
+            assert secret_thought not in msg.content
+            for tr in msg.tool_results:
+                assert secret_thought not in tr.output
+
+
+def test_interactive_session_shows_unfinished_work_banner_on_restart(tmp_path: Path) -> None:
+    from agent.persistence.store import ProjectStore
+
+    store = ProjectStore(tmp_path)
+    plan = Plan(
+        objective="Build API",
+        tasks=[TaskSpec(id="T1", description="Step 1"), TaskSpec(id="T2", description="Step 2")],
+    )
+    failed = WorkflowResult(
+        state=WorkflowState.FAILED,
+        objective="Build API",
+        plan=plan,
+        task_results=[
+            TaskResult(task_id="T1", success=True, summary="Step 1 done"),
+            TaskResult(task_id="T2", success=False, summary="Tests failed"),
+        ],
+        summary="Task T2 failed",
+    )
+    store.update_from_workflow("Build API", failed)
+
+    config = AgentConfig(model="fake-model", api_key="key", project_root=tmp_path)
+    ui = _FakeUI(["/exit"])
+    run_interactive_session(
+        config=config, client=_FakeLLMClient([]), telemetry=TelemetryLogger(tmp_path), ui=ui, store=store
+    )
+
+    assert any("Unfinished work: Build API" in info and "continue" in info for info in ui.infos)
 
 
 def test_interactive_session_reports_errors_and_continues(tmp_path: Path) -> None:

@@ -1,6 +1,6 @@
 """Versioned prompt templates for the Orchestrator agent."""
 
-PROMPT_VERSION = "1.7"
+PROMPT_VERSION = "1.8"
 
 INTENT_SYSTEM_PROMPT = (
     "You triage the user's message before inspecting the codebase or creating a plan.\n\n"
@@ -12,7 +12,8 @@ INTENT_SYSTEM_PROMPT = (
     "- `proceed`: Any coding request, question about the codebase, or clarification that "
     "requires inspecting files, planning, or making changes.\n\n"
     "Also set `request_kind`:\n"
-    "- `follow_up`: Modifies, fixes, or continues an existing project described in the context.\n"
+    "- `follow_up`: Modifies, fixes, or continues an existing project or unfinished workflow "
+    "described in the context (including short prompts like 'continue', 'resume', or 'try again').\n"
     "- `new_task`: Starts a brand-new project or unrelated task.\n"
     "- `none`: Used when `action` is `cancel` or `reply_only`.\n\n"
     "When choosing `cancel` or `reply_only`, provide a concise, friendly `reply`."
@@ -43,5 +44,8 @@ PLAN_SYSTEM_PROMPT = (
     "- Only set `needs_clarification=true` if the request is genuinely too ambiguous to proceed; "
     "for straightforward coding requests, make reasonable defaults and produce tasks.\n"
     "- Do not over-fragment cohesive small changes: a single-file refactor (such as splitting one "
-    "HTML file into HTML, CSS, and JS) or simple 1-3 file change should be 1 task, not 3."
+    "HTML file into HTML, CSS, and JS) or simple 1-3 file change should be 1 task, not 3.\n"
+    "- If an unfinished previous workflow is shown and the user asks to continue/resume it, "
+    "schedule only the failed or remaining work verified against files on disk; if the user "
+    "pivots to a new topic, ignore the unfinished workflow."
 )

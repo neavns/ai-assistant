@@ -310,3 +310,119 @@ def test_budget_notice_omits_edit_instruction_for_read_only_tools(tmp_path: Path
     assert "Budget notice" in notice
     assert "edits" not in notice
     assert "read-only summary" in notice
+
+
+def test_run_tool_loop_aborts_on_repeated_file_oscillation(tmp_path: Path) -> None:
+    (tmp_path / "app.py").write_text("x = 1\n", encoding="utf-8")
+    config = AgentConfig(project_root=tmp_path)
+    tools = build_toolset("worker", tmp_path, config)
+    client = _ScriptedLLMClient(
+        [
+            LLMResponse(
+                model="m",
+                tool_calls=[ToolCall(name="write_file", args={"path": "app.py", "content": "x = 2\n"})],
+            ),
+            LLMResponse(
+                model="m",
+                tool_calls=[ToolCall(name="write_file", args={"path": "app.py", "content": "x = 1\n"})],
+            ),
+            LLMResponse(
+                model="m",
+                tool_calls=[ToolCall(name="write_file", args={"path": "app.py", "content": "x = 2\n"})],
+            ),
+            LLMResponse(
+                model="m",
+                tool_calls=[ToolCall(name="write_file", args={"path": "app.py", "content": "x = 1\n"})],
+            ),
+            LLMResponse(model="m", text="Should not reach here."),
+        ]
+    )
+
+    result = run_tool_loop(
+        messages=[Message(role="user", content="Fix app.py")],
+        client=client,
+        tools=tools,
+        system_instruction="Use tools.",
+        max_turns=8,
+        project_root=tmp_path,
+    )
+
+    assert result.exhausted is True
+    assert "oscillation" in result.final_text
+    assert result.turns == 4
+    assert len(result.action_summary) == 4
+
+
+def test_run_tool_loop_tracks_context_load_and_runs_stage2_compaction(tmp_path: Path) -> None:
+    from io import StringIO
+    from rich.console import Console
+    from agent.core.compaction import CompactionCheckpoint
+    from agent.ui import TerminalUI
+
+    for name in ("a.py", "b.py", "c.py", "d.py"):
+        (tmp_path / name).write_text("x = 1\n" * 400, encoding="utf-8")
+
+    config = AgentConfig(project_root=tmp_path)
+    tools = build_toolset("worker", tmp_path, config)
+    telemetry = TelemetryLogger(tmp_path)
+    buf = StringIO()
+    ui = TerminalUI(console=Console(file=buf, force_terminal=False, width=120))
+
+    worker_client = _ScriptedLLMClient(
+        [
+            LLMResponse(
+                model="local-qwen",
+                tool_calls=[ToolCall(name="read_file", args={"path": "a.py"}, call_id="c1")],
+                usage=TokenUsage(input_tokens=600, output_tokens=50, total_tokens=650),
+            ),
+            LLMResponse(
+                model="local-qwen",
+                tool_calls=[ToolCall(name="read_file", args={"path": "b.py"}, call_id="c2")],
+                usage=TokenUsage(input_tokens=1_200, output_tokens=50, total_tokens=1_250),
+            ),
+            LLMResponse(
+                model="local-qwen",
+                tool_calls=[ToolCall(name="read_file", args={"path": "c.py"}, call_id="c3")],
+                usage=TokenUsage(input_tokens=1_700, output_tokens=50, total_tokens=1_750),
+            ),
+            LLMResponse(
+                model="local-qwen",
+                text="All done.",
+                usage=TokenUsage(input_tokens=500, output_tokens=30, total_tokens=530),
+            ),
+        ]
+    )
+    cp = CompactionCheckpoint(goal="Inspect files", remaining_work=["Summarize"])
+    comp_client = _ScriptedLLMClient(
+        [
+            LLMResponse(
+                model="fast-compactor",
+                text=cp.model_dump_json(),
+                parsed=cp,
+                usage=TokenUsage(input_tokens=300, output_tokens=40, total_tokens=340),
+            )
+        ]
+    )
+
+    result = run_tool_loop(
+        messages=[Message(role="user", content="Read files")],
+        client=worker_client,
+        compaction_client=comp_client,
+        tools=tools,
+        system_instruction="Use tools.",
+        max_turns=6,
+        telemetry=telemetry,
+        project_root=tmp_path,
+        context_window=2_000,
+        compaction_threshold=0.75,
+        observer=ui,
+    )
+
+    assert not result.exhausted
+    assert result.peak_context_load_pct == 85.0
+    assert result.compaction_count >= 1
+    assert result.tokens_saved_by_compaction > 0
+    assert comp_client.calls == 1
+    rendered = buf.getvalue()
+    assert "ctx 85%" in rendered
+    assert "Compacted context (stage 2)" in rendered

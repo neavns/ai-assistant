@@ -11,6 +11,7 @@ from agent.core.schemas import IntentDecision, Plan, ReviewVerdict
 from agent.core.structured import generate_structured
 from agent.llm.base import LLMClient, Message, TokenUsage
 from agent.persistence.telemetry import TelemetryLogger
+from agent.persistence.transcript import TranscriptLogger
 from agent.prompts.orchestrator import (
     INSPECT_SYSTEM_PROMPT,
     INTENT_SYSTEM_PROMPT,
@@ -42,6 +43,7 @@ def classify_intent(
     question: str | None = None,
     project_brief: str = "",
     telemetry: TelemetryLogger | None = None,
+    transcript: TranscriptLogger | None = None,
 ) -> tuple[IntentDecision, TokenUsage, float, int]:
     """Triage a user message or clarification answer before inspecting files."""
     parts: list[str] = []
@@ -58,6 +60,8 @@ def classify_intent(
         system_instruction=INTENT_SYSTEM_PROMPT,
         schema=IntentDecision,
         telemetry=telemetry,
+        transcript=transcript,
+        role="orchestrator",
         prompt_version=PROMPT_VERSION,
         stage="intent",
     )
@@ -73,6 +77,7 @@ def inspect_codebase(
     repo_map: str = "",
     project_brief: str = "",
     telemetry: TelemetryLogger | None = None,
+    transcript: TranscriptLogger | None = None,
     observer: LoopObserver | None = None,
 ) -> tuple[str, TokenUsage, float, int]:
     """Run read-only codebase exploration before planning."""
@@ -93,6 +98,13 @@ def inspect_codebase(
         system_instruction=INSPECT_SYSTEM_PROMPT,
         max_turns=min(config.max_tool_turns, MAX_INSPECT_TURNS),
         telemetry=telemetry,
+        transcript=transcript,
+        project_root=config.project_root,
+        context_window=config.for_role("orchestrator").effective_context_window,
+        micro_prune_threshold=config.micro_prune_threshold,
+        compaction_threshold=config.compaction_threshold,
+        role="orchestrator",
+        stage="inspect",
         prompt_version=PROMPT_VERSION,
         observer=observer,
     )
@@ -109,6 +121,7 @@ def create_plan(
     project_brief: str = "",
     request_kind: str = "new_task",
     telemetry: TelemetryLogger | None = None,
+    transcript: TranscriptLogger | None = None,
 ) -> tuple[Plan, TokenUsage, float, int]:
     """Generate a Pydantic-validated Plan from request and codebase inspection."""
     parts = [f"## User Request ({request_kind})\n{user_request}"]
@@ -119,7 +132,13 @@ def create_plan(
     if prior_summaries:
         parts.append("## Recent Session Work\n" + "\n".join(f"- {s}" for s in prior_summaries))
     parts.append(f"## Codebase Inspection\n{inspection}")
-    return _generate_plan("\n\n".join(parts), client=client, telemetry=telemetry, stage="planning")
+    return _generate_plan(
+        "\n\n".join(parts),
+        client=client,
+        telemetry=telemetry,
+        transcript=transcript,
+        stage="planning",
+    )
 
 
 def create_fix_plan(
@@ -130,6 +149,7 @@ def create_fix_plan(
     verdict: ReviewVerdict,
     client: LLMClient,
     telemetry: TelemetryLogger | None = None,
+    transcript: TranscriptLogger | None = None,
 ) -> tuple[Plan, TokenUsage, float, int]:
     """Generate targeted fix tasks (F1, F2, ...) after a final review rejection."""
     done = "\n".join(f"- **{tid}**: {s}" for tid, s in completed.items())
@@ -140,7 +160,9 @@ def create_fix_plan(
         f"## Final Review Rejection Feedback\n{format_review_feedback(verdict)}\n\n"
         "Generate a minimal set of targeted fix tasks (e.g., F1, F2) to resolve the issues."
     )
-    return _generate_plan(prompt, client=client, telemetry=telemetry, stage="replanning")
+    return _generate_plan(
+        prompt, client=client, telemetry=telemetry, transcript=transcript, stage="replanning"
+    )
 
 
 def repair_plan(
@@ -149,6 +171,7 @@ def repair_plan(
     error_message: str,
     client: LLMClient,
     telemetry: TelemetryLogger | None = None,
+    transcript: TranscriptLogger | None = None,
 ) -> tuple[Plan, TokenUsage, float, int]:
     """Ask the planner to fix an invalid plan (unknown dependency, cycle, or duplicate ID)."""
     prompt = (
@@ -157,7 +180,9 @@ def repair_plan(
         "Return a corrected plan where every task has a unique ID (T1, T2, ...) and every "
         "dependency references only an earlier task ID defined in this plan (or [] if none)."
     )
-    return _generate_plan(prompt, client=client, telemetry=telemetry, stage="plan_repair")
+    return _generate_plan(
+        prompt, client=client, telemetry=telemetry, transcript=transcript, stage="plan_repair"
+    )
 
 
 def _generate_plan(
@@ -165,6 +190,7 @@ def _generate_plan(
     *,
     client: LLMClient,
     telemetry: TelemetryLogger | None,
+    transcript: TranscriptLogger | None = None,
     stage: str,
 ) -> tuple[Plan, TokenUsage, float, int]:
     return generate_structured(
@@ -173,6 +199,8 @@ def _generate_plan(
         system_instruction=PLAN_SYSTEM_PROMPT,
         schema=Plan,
         telemetry=telemetry,
+        transcript=transcript,
+        role="orchestrator",
         prompt_version=PROMPT_VERSION,
         stage=stage,
     )

@@ -30,6 +30,7 @@ from agent.core.state import InvalidPlanError, WorkflowMachine, WorkflowState
 from agent.llm.base import LLMClient, TokenUsage
 from agent.persistence.store import ProjectStore
 from agent.persistence.telemetry import TelemetryLogger, add_costs, estimate_cost_usd
+from agent.persistence.transcript import TranscriptLogger
 from agent.tools.registry import ToolRegistry, build_toolset
 from agent.tools.snapshot import capture_snapshot, compute_diff, restore_snapshot
 from agent.tools.verify import run_auto_verify
@@ -83,6 +84,7 @@ class OrchestratorAgent:
         read_tools: ToolRegistry | None = None,
         store: ProjectStore | None = None,
         telemetry: TelemetryLogger | None = None,
+        transcript: TranscriptLogger | None = None,
         observer: WorkflowObserver | None = None,
     ) -> None:
         self._config = config
@@ -94,6 +96,7 @@ class OrchestratorAgent:
         )
         self._store = store
         self._telemetry = telemetry
+        self._transcript = transcript
         self._observer = observer
 
     def run(
@@ -110,6 +113,8 @@ class OrchestratorAgent:
         total_latency = 0.0
         counters = _RunCounters()
         request_text = user_request
+        if self._transcript:
+            self._transcript.log_user_message(user_request)
         project_brief = self._store.format_context_brief() if self._store else ""
 
         # Compute repo map before classify_intent so telemetry's .gitignore does not mask empty dirs.
@@ -125,6 +130,7 @@ class OrchestratorAgent:
                 client=self._client,
                 project_brief=project_brief,
                 telemetry=self._telemetry,
+                transcript=self._transcript,
             )
             counters.add(1, c0)
             counters.add_role_cost(self._config.for_role("orchestrator"), u0)
@@ -142,7 +148,7 @@ class OrchestratorAgent:
                 user_request=request_text, prior_summaries=prior_summaries,
                 config=self._config, client=self._client, read_tools=self._read_tools,
                 repo_map=repo_map, project_brief=project_brief,
-                telemetry=self._telemetry, observer=self._observer,
+                telemetry=self._telemetry, transcript=self._transcript, observer=self._observer,
             )
             counters.add(inspect_turns)
             counters.add_role_cost(self._config.for_role("orchestrator"), u1)
@@ -155,7 +161,7 @@ class OrchestratorAgent:
                 user_request=request_text, inspection=inspection,
                 prior_summaries=prior_summaries, client=self._client,
                 repo_map=repo_map, project_brief=project_brief, request_kind=request_kind,
-                telemetry=self._telemetry,
+                telemetry=self._telemetry, transcript=self._transcript,
             )
             counters.add(1, c2)
             counters.add_role_cost(self._config.for_role("orchestrator"), u2)
@@ -171,9 +177,11 @@ class OrchestratorAgent:
                     machine, "cancel", f"Cancelled: {question}", total_usage, total_latency,
                     plan=plan, counters=counters,
                 )
+            if self._transcript:
+                self._transcript.log_user_message(answer, stage="clarification")
             reply_decision, u3, l3, c3 = classify_intent(
                 user_message=answer, question=question,
-                client=self._client, telemetry=self._telemetry,
+                client=self._client, telemetry=self._telemetry, transcript=self._transcript,
             )
             counters.add(1, c3)
             counters.add_role_cost(self._config.for_role("orchestrator"), u3)
@@ -188,17 +196,35 @@ class OrchestratorAgent:
         assert plan is not None
         if not plan.tasks:
             self._set_state(machine, WorkflowState.COMPLETED, "No tasks required.")
-            return WorkflowResult(
+            no_task_result = WorkflowResult(
                 state=machine.state, objective=plan.objective, plan=plan,
                 summary=plan.objective, total_turns=counters.turns,
                 total_llm_calls=counters.llm_calls, usage=total_usage,
                 total_latency_ms=round(total_latency, 2),
             )
+            if self._transcript:
+                self._transcript.log_assistant_message(
+                    no_task_result.summary, metadata={"state": no_task_result.state}
+                )
+            return no_task_result
         result = self._run_execution_and_review(
             machine, request_text, plan, total_usage, total_latency, project_brief, counters
         )
         result.estimated_cost_usd = counters.cost_usd
+        if result.task_results:
+            result.peak_context_load_pct = max(
+                (tr.peak_context_load_pct for tr in result.task_results), default=0.0
+            )
+            result.compaction_count = sum(tr.compaction_count for tr in result.task_results)
+            result.tokens_saved_by_compaction = sum(
+                tr.tokens_saved_by_compaction for tr in result.task_results
+            )
         self._persist_outcome(user_request, result)
+        if self._transcript:
+            self._transcript.log_assistant_message(
+                result.summary,
+                metadata={"state": result.state, "objective": result.objective},
+            )
         return result
 
     def _run_execution_and_review(
@@ -226,6 +252,7 @@ class OrchestratorAgent:
                     error_message=str(first_err),
                     client=self._client,
                     telemetry=self._telemetry,
+                    transcript=self._transcript,
                 )
                 counters.add(1, c_rep)
                 counters.add_role_cost(self._config.for_role("orchestrator"), u_rep)
@@ -240,6 +267,8 @@ class OrchestratorAgent:
                         total_turns=counters.turns, total_llm_calls=counters.llm_calls,
                         usage=total_usage, total_latency_ms=round(total_latency, 2),
                     )
+            if not preserve and self._store:
+                self._store.clear_unfinished_run()
             if self._observer:
                 self._observer.on_plan_created(current_plan)
 
@@ -316,7 +345,7 @@ class OrchestratorAgent:
             current_plan, u_fix, l_fix, c_fix = create_fix_plan(
                 user_request=user_request, root_plan=root_plan,
                 completed=machine.completed_summaries, verdict=verdict,
-                client=self._client, telemetry=self._telemetry,
+                client=self._client, telemetry=self._telemetry, transcript=self._transcript,
             )
             counters.add(1, c_fix)
             counters.add_role_cost(self._config.for_role("orchestrator"), u_fix)
@@ -406,6 +435,12 @@ class OrchestratorAgent:
             result.summary = retry_res.summary
             result.success = retry_res.success
             result.usage, result.latency_ms = usage, round(latency, 2)
+            result.recent_actions = retry_res.recent_actions
+            result.peak_context_load_pct = max(
+                result.peak_context_load_pct, retry_res.peak_context_load_pct
+            )
+            result.compaction_count += retry_res.compaction_count
+            result.tokens_saved_by_compaction += retry_res.tokens_saved_by_compaction
 
         if self._reviewer is None:
             return result, usage, latency
@@ -468,6 +503,12 @@ class OrchestratorAgent:
             result.tool_calls_made += rework.tool_calls_made
             result.summary = rework.summary
             result.usage, result.latency_ms = usage, round(latency, 2)
+            result.recent_actions = rework.recent_actions
+            result.peak_context_load_pct = max(
+                result.peak_context_load_pct, rework.peak_context_load_pct
+            )
+            result.compaction_count += rework.compaction_count
+            result.tokens_saved_by_compaction += rework.tokens_saved_by_compaction
             result.estimated_cost_usd = estimate_cost_usd(
                 self._config.model, usage.input_tokens, usage.output_tokens
             )
@@ -498,19 +539,27 @@ class OrchestratorAgent:
         summary = reply or ("No further action needed." if action == "cancel" else "Done.")
         self._set_state(machine, state, summary)
         c = counters or _RunCounters()
-        return WorkflowResult(
+        result = WorkflowResult(
             state=machine.state, objective=plan.objective if plan else "",
             plan=plan, summary=summary,
             total_turns=c.turns, total_llm_calls=c.llm_calls, usage=usage,
             estimated_cost_usd=c.cost_usd,
             total_latency_ms=round(latency, 2),
         )
+        if self._transcript:
+            self._transcript.log_assistant_message(summary, metadata={"state": result.state})
+        return result
 
     def _persist_outcome(self, user_request: str, result: WorkflowResult) -> None:
         if self._store is None:
             return
         self._store.record_workflow_run(user_request, result)
-        self._store.update_from_workflow(user_request, result)
+        recent_actions: list[str] = []
+        for tr in result.task_results:
+            recent_actions.extend(tr.recent_actions)
+        self._store.update_from_workflow(
+            user_request, result, recent_actions=recent_actions[-15:] or None
+        )
 
     def _set_state(self, machine: WorkflowMachine, state: WorkflowState, detail: str) -> None:
         machine.transition(state)

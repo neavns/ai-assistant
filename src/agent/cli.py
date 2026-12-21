@@ -16,6 +16,7 @@ from agent.llm.base import LLMClient
 from agent.llm.factory import RoleClients, build_client, build_role_clients
 from agent.persistence.store import ProjectStore
 from agent.persistence.telemetry import TelemetryLogger
+from agent.persistence.transcript import TranscriptLogger
 from agent.ui import TerminalUI
 
 EXIT_COMMANDS = {"/exit", "/quit", "exit", "quit"}
@@ -43,18 +44,35 @@ def run_interactive_session(
     active_store = store or ProjectStore(config.project_root)
     if is_new:
         active_store.reset_context()
+    existing_context = active_store.load_context()
+    session_id = active_store.get_or_create_session_id(force_new=is_new)
+    transcript = TranscriptLogger(config.project_root, session_id=session_id)
     active_orchestrator = orchestrator or _build_orchestrator(
         config=config,
         client=client,
         role_clients=role_clients,
         store=active_store,
         telemetry=telemetry,
+        transcript=transcript,
         ui=ui,
     )
     prior_summaries: list[str] = []
-    ui.show_welcome(model=config.model, project_root=config.project_root, is_new=is_new)
-    existing_context = active_store.load_context()
-    if existing_context and existing_context.objective:
+    ui.show_welcome(
+        model=config.model,
+        project_root=config.project_root,
+        is_new=is_new,
+        context_window=config.effective_context_window,
+    )
+    if existing_context and existing_context.unfinished_run:
+        run = existing_context.unfinished_run
+        total_tasks = len(run.plan.tasks) if run.plan else 0
+        failed_note = f", failed: {run.failed_task_id}" if run.failed_task_id else ""
+        ui.show_info(
+            f"Unfinished work: {run.objective or run.user_request} "
+            f"({len(run.completed_task_ids)}/{total_tasks} tasks done{failed_note}) — "
+            "type 'continue' to resume or /new to start fresh"
+        )
+    elif existing_context and existing_context.objective:
         ui.show_info(
             f"Loaded project context: {existing_context.objective} "
             f"({len(existing_context.completed_features)} completed task(s))"
@@ -75,6 +93,8 @@ def run_interactive_session(
         if cleaned.lower() in CLEAR_COMMANDS:
             prior_summaries.clear()
             active_store.reset_context()
+            new_sid = active_store.get_or_create_session_id(force_new=True)
+            transcript.set_session_id(new_sid)
             ui.show_info("Session and project context cleared.")
             continue
 
@@ -92,6 +112,7 @@ def _build_orchestrator(
     client: LLMClient,
     store: ProjectStore,
     telemetry: TelemetryLogger,
+    transcript: TranscriptLogger,
     ui: TerminalUI,
     role_clients: RoleClients | None = None,
 ) -> OrchestratorAgent:
@@ -99,16 +120,20 @@ def _build_orchestrator(
     orch_client = role_clients.orchestrator if role_clients else client
     worker_client = role_clients.worker if role_clients else client
     reviewer_client = role_clients.reviewer if role_clients else client
+    compaction_client = role_clients.compaction if role_clients else None
     worker = WorkerAgent(
         config=config.for_role("worker"),
         client=worker_client,
+        compaction_client=compaction_client,
         telemetry=telemetry,
+        transcript=transcript,
         observer=ui,
     )
     reviewer = ReviewerAgent(
         config=config.for_role("reviewer"),
         client=reviewer_client,
         telemetry=telemetry,
+        transcript=transcript,
         observer=ui,
     )
     return OrchestratorAgent(
@@ -118,6 +143,7 @@ def _build_orchestrator(
         reviewer=reviewer,
         store=store,
         telemetry=telemetry,
+        transcript=transcript,
         observer=ui,
     )
 
@@ -142,6 +168,10 @@ def _handle_request(
 
     if result.state == WorkflowState.COMPLETED and result.objective:
         prior_summaries.append(result.objective)
+    elif result.state == WorkflowState.FAILED:
+        label = result.objective or user_request[:80]
+        reason = (result.summary.splitlines()[0].strip()[:140]) if result.summary else "failed"
+        prior_summaries.append(f"[FAILED] {label}: {reason}")
     ui.show_workflow_result(result)
 
 

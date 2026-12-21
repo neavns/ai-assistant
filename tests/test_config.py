@@ -90,3 +90,27 @@ def test_from_env_per_role_overrides_and_hybrid_cost(
     monkeypatch.setenv("AGENT_PROVIDER", "local")
     assert estimate_cost_usd("gemini-2.5-flash", 1_000_000, 0, provider="genai") == 0.3
     assert estimate_cost_usd("qwen2.5-coder:14b", 1_000_000, 0, provider="local") == 0.0
+
+
+def test_context_window_defaults_and_compaction_role_override(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    monkeypatch.setenv("AGENT_PROVIDER", "genai")
+    monkeypatch.setenv("AGENT_MODEL", "gemini-2.5-flash")
+    monkeypatch.setenv("AGENT_COMPACTION_MODEL", "gemini-2.5-flash-lite")
+    monkeypatch.setenv("AGENT_COMPACTION_CONTEXT_WINDOW", "32768")
+    monkeypatch.setenv("AGENT_COMPACTION_THRESHOLD", "0.8")
+
+    cfg = AgentConfig.from_env(project_root=tmp_path)
+    assert cfg.raw_context_window == 1_000_000
+    assert cfg.effective_context_window == 100_000
+    assert cfg.compaction_threshold == 0.8
+    comp_cfg = cfg.for_role("compaction")
+    assert comp_cfg.model == "gemini-2.5-flash-lite"
+    assert comp_cfg.raw_context_window == 32_768
+
+    monkeypatch.setenv("AGENT_PROVIDER", "local")
+    monkeypatch.delenv("AGENT_CONTEXT_WINDOW", raising=False)
+    local_cfg = AgentConfig.from_env(project_root=tmp_path, provider="local", model="qwen3:14b")
+    assert local_cfg.raw_context_window == 16_384
+    assert local_cfg.effective_context_window == 16_384

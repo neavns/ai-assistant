@@ -109,6 +109,10 @@ class TaskResult(BaseModel):
     usage: TokenUsage = Field(default_factory=TokenUsage)
     estimated_cost_usd: float | None = None
     latency_ms: float = 0.0
+    recent_actions: list[str] = Field(default_factory=list)
+    peak_context_load_pct: float = 0.0
+    compaction_count: int = 0
+    tokens_saved_by_compaction: int = 0
 
 
 class WorkflowResult(BaseModel):
@@ -125,3 +129,6 @@ class WorkflowResult(BaseModel):
     usage: TokenUsage = Field(default_factory=TokenUsage)
     estimated_cost_usd: float | None = None
     total_latency_ms: float = 0.0
+    peak_context_load_pct: float = 0.0
+    compaction_count: int = 0
+    tokens_saved_by_compaction: int = 0

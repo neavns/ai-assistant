@@ -2,13 +2,15 @@
 
 from __future__ import annotations
 
-import json
+from pathlib import Path
 import time
 from typing import Any, Protocol
 
 from pydantic import BaseModel, Field
 
-from agent.core.context import DEFAULT_PRUNE_CHAR_THRESHOLD, prune_loop_context
+from agent.core.actions import ActionLedger
+from agent.core.compaction import CompactionController
+from agent.core.context import DEFAULT_PRUNE_CHAR_THRESHOLD
 from agent.llm.base import (
     LLMClient,
     Message,
@@ -18,11 +20,10 @@ from agent.llm.base import (
     ToolResult,
 )
 from agent.persistence.telemetry import TelemetryLogger, add_costs, estimate_cost_usd
+from agent.persistence.transcript import TranscriptLogger
 from agent.tools.registry import ToolRegistry
 
 BUDGET_WARNING_THRESHOLD = 2
-REPEAT_CALL_THRESHOLD = 2
-RECENT_SIG_WINDOW = 8
 MAX_REPETITION_RECOVERIES = 1
 
 
@@ -48,6 +49,10 @@ class LoopResult(BaseModel):
     estimated_cost_usd: float | None = None
     total_latency_ms: float = 0.0
     exhausted: bool = False
+    action_summary: list[str] = Field(default_factory=list)
+    peak_context_load_pct: float = 0.0
+    compaction_count: int = 0
+    tokens_saved_by_compaction: int = 0
 
 
 def run_tool_loop(
@@ -58,6 +63,14 @@ def run_tool_loop(
     system_instruction: str,
     max_turns: int,
     telemetry: TelemetryLogger | None = None,
+    transcript: TranscriptLogger | None = None,
+    project_root: Path | None = None,
+    compaction_client: LLMClient | None = None,
+    context_window: int | None = None,
+    micro_prune_threshold: float = 0.60,
+    compaction_threshold: float = 0.75,
+    role: str = "",
+    stage: str = "",
     prompt_version: str | None = None,
     observer: LoopObserver | None = None,
     prune_char_threshold: int = DEFAULT_PRUNE_CHAR_THRESHOLD,
@@ -68,8 +81,30 @@ def run_tool_loop(
     total_latency_ms = 0.0
     tool_calls_made = 0
     last_model = ""
-    recent_sigs: list[tuple[str, str]] = []
+    ledger = ActionLedger(project_root=project_root)
+    compactor = CompactionController(
+        context_window=context_window or 100_000,
+        micro_prune_threshold=micro_prune_threshold,
+        compaction_threshold=compaction_threshold,
+        prune_char_threshold=prune_char_threshold,
+    )
     repetition_recoveries = 0
+
+    def _finish(final_text: str, *, turns: int, exhausted: bool) -> LoopResult:
+        return LoopResult(
+            final_text=final_text,
+            model=last_model,
+            turns=turns,
+            tool_calls_made=tool_calls_made,
+            usage=usage,
+            estimated_cost_usd=total_cost,
+            total_latency_ms=round(total_latency_ms, 2),
+            exhausted=exhausted,
+            action_summary=ledger.format_compact_ledger(),
+            peak_context_load_pct=compactor.peak_load_pct,
+            compaction_count=compactor.total_compactions,
+            tokens_saved_by_compaction=compactor.total_tokens_saved,
+        )
 
     for turn in range(1, max_turns + 1):
         if observer:
@@ -96,16 +131,7 @@ def run_tool_loop(
                     )
                 )
                 continue
-            return LoopResult(
-                final_text="Aborted: model entered a repetition loop.",
-                model=last_model,
-                turns=turn,
-                tool_calls_made=tool_calls_made,
-                usage=usage,
-                estimated_cost_usd=total_cost,
-                total_latency_ms=round(total_latency_ms, 2),
-                exhausted=True,
-            )
+            return _finish("Aborted: model entered a repetition loop.", turns=turn, exhausted=True)
         finally:
             if observer:
                 observer.on_step_end()
@@ -120,54 +146,80 @@ def run_tool_loop(
         )
         total_cost = add_costs(total_cost, call_cost)
         total_latency_ms += response.latency_ms
+        ctx_tokens, load_pct = compactor.measure_load(response.usage.input_tokens, messages)
         on_turn_metrics = getattr(observer, "on_turn_metrics", None)
         if callable(on_turn_metrics):
-            on_turn_metrics(response.model, response.usage, response.latency_ms)
+            on_turn_metrics(
+                response.model,
+                response.usage,
+                response.latency_ms,
+                context_tokens=ctx_tokens,
+                context_window=compactor.context_window,
+            )
         if telemetry:
             telemetry.log_llm_call(
                 response,
                 prompt_version=prompt_version,
-                metadata={"loop_turn": turn, "tool_calls": len(response.tool_calls)},
+                metadata={
+                    "loop_turn": turn,
+                    "tool_calls": len(response.tool_calls),
+                    "context_tokens": ctx_tokens,
+                    "context_window": compactor.context_window,
+                    "context_load_pct": load_pct,
+                },
+            )
+        if transcript:
+            transcript.log_llm_turn(
+                response,
+                role=role,
+                stage=stage,
+                turn=turn,
+                prompt_version=prompt_version,
             )
 
         messages.append(
             Message(role="model", content=response.text, tool_calls=response.tool_calls)
         )
         if not response.tool_calls:
-            return LoopResult(
-                final_text=response.text,
-                model=last_model,
-                turns=turn,
-                tool_calls_made=tool_calls_made,
-                usage=usage,
-                estimated_cost_usd=total_cost,
-                total_latency_ms=round(total_latency_ms, 2),
-                exhausted=False,
-            )
+            return _finish(response.text, turns=turn, exhausted=False)
 
-        results = _execute_tool_calls(
+        results, abort_reason = _execute_tool_calls(
             response.tool_calls,
             tools=tools,
             telemetry=telemetry,
+            transcript=transcript,
+            ledger=ledger,
+            role=role,
+            stage=stage,
+            turn=turn,
             observer=observer,
-            recent_sigs=recent_sigs,
         )
         tool_calls_made += len(results)
+        if abort_reason:
+            return _finish(abort_reason, turns=turn, exhausted=True)
         has_write_tools = bool(set(tools.names) & {"write_file", "edit_file", "replace_lines"})
         notice = _budget_notice(turn, max_turns, has_write_tools=has_write_tools)
         messages.append(Message(role="user", content=notice, tool_results=results))
-        prune_loop_context(messages, char_threshold=prune_char_threshold)
+        comp_events = compactor.maybe_compact(
+            messages,
+            turn=turn,
+            latest_input_tokens=response.usage.input_tokens,
+            client=compaction_client or client,
+            ledger=ledger,
+            telemetry=telemetry,
+            transcript=transcript,
+            role=role,
+        )
+        for ev in comp_events:
+            usage = _add_usage(usage, ev.usage)
+            total_latency_ms += ev.latency_ms
+            on_compaction = getattr(observer, "on_compaction", None)
+            if callable(on_compaction):
+                on_compaction(ev.stage, ev.before_tokens, ev.after_tokens, ev.context_window)
 
-    return LoopResult(
-        final_text=(
-            f"Stopped after reaching the maximum limit of {max_turns} tool-calling turns."
-        ),
-        model=last_model,
+    return _finish(
+        f"Stopped after reaching the maximum limit of {max_turns} tool-calling turns.",
         turns=max_turns,
-        tool_calls_made=tool_calls_made,
-        usage=usage,
-        estimated_cost_usd=total_cost,
-        total_latency_ms=round(total_latency_ms, 2),
         exhausted=True,
     )
 
@@ -177,14 +229,20 @@ def _execute_tool_calls(
     *,
     tools: ToolRegistry,
     telemetry: TelemetryLogger | None,
+    transcript: TranscriptLogger | None = None,
+    ledger: ActionLedger,
+    role: str = "",
+    stage: str = "",
+    turn: int = 0,
     observer: LoopObserver | None,
-    recent_sigs: list[tuple[str, str]],
-) -> list[ToolResult]:
-    """Run each requested tool call sequentially, flagging repeated or ping-pong loops."""
+) -> tuple[list[ToolResult], str]:
+    """Run requested tool calls sequentially, recording actions and detecting loops."""
     results: list[ToolResult] = []
+    abort_reason = ""
     for tc in tool_calls:
         if observer:
             observer.on_tool_start(tc.name, tc.args)
+        ledger.capture_initial_state(tc.name, tc.args)
         start = time.perf_counter()
         if tc.raw_args_error:
             output, is_error = f"Error: {tc.raw_args_error}", True
@@ -196,14 +254,26 @@ def _execute_tool_calls(
             telemetry.log_tool_call(tc.name, is_error=is_error, latency_ms=latency_ms, metadata=meta)
         if observer:
             observer.on_tool_end(tc.name, output, is_error)
+        if transcript:
+            transcript.log_tool_result(
+                tc.name,
+                output,
+                is_error=is_error,
+                role=role,
+                stage=stage,
+                turn=turn,
+                call_id=tc.call_id,
+            )
 
-        sig = (tc.name, json.dumps(tc.args, sort_keys=True, default=str))
-        recent_sigs.append(sig)
-        if len(recent_sigs) > RECENT_SIG_WINDOW:
-            del recent_sigs[:-RECENT_SIG_WINDOW]
-        warning = _detect_loop_warning(tc.name, recent_sigs)
-        if warning:
-            output = f"{output}\n{warning}"
+        entry, feedback = ledger.record(
+            turn=turn, tool_name=tc.name, args=tc.args, output=output, is_error=is_error
+        )
+        if transcript:
+            transcript.log_action(entry.model_dump(), role=role, stage=stage, turn=turn)
+        if feedback.warning:
+            output = f"{output}\n{feedback.warning}"
+        if feedback.should_abort and not abort_reason:
+            abort_reason = feedback.abort_reason
 
         results.append(
             ToolResult(
@@ -213,34 +283,7 @@ def _execute_tool_calls(
                 call_id=tc.call_id,
             )
         )
-    return results
-
-
-def _detect_loop_warning(tool_name: str, recent_sigs: list[tuple[str, str]]) -> str:
-    """Detect consecutive identical calls (A->A) or 2-step ping-pong cycles (A->B->A->B)."""
-    if len(recent_sigs) >= REPEAT_CALL_THRESHOLD:
-        last = recent_sigs[-1]
-        consec = 0
-        for item in reversed(recent_sigs):
-            if item == last:
-                consec += 1
-            else:
-                break
-        if consec >= REPEAT_CALL_THRESHOLD:
-            return (
-                f"[Loop warning: '{tool_name}' was called {consec} times "
-                "in a row with identical arguments. Try a different approach or wrap up.]"
-            )
-    if (
-        len(recent_sigs) >= 4
-        and recent_sigs[-4:-2] == recent_sigs[-2:]
-        and recent_sigs[-1] != recent_sigs[-2]
-    ):
-        return (
-            "[Loop warning: Detected a repeating 2-step tool cycle. "
-            "Change your strategy or wrap up.]"
-        )
-    return ""
+    return results, abort_reason
 
 
 def _budget_notice(turn: int, max_turns: int, *, has_write_tools: bool = True) -> str:

@@ -17,6 +17,7 @@ class RoleClients:
     orchestrator: LLMClient
     worker: LLMClient
     reviewer: LLMClient
+    compaction: LLMClient | None = None
 
 
 def build_client(config: AgentConfig) -> LLMClient:
@@ -46,4 +47,9 @@ def build_role_clients(config: AgentConfig) -> RoleClients:
         orchestrator=_get(config.for_role("orchestrator")),
         worker=_get(config.for_role("worker")),
         reviewer=_get(config.for_role("reviewer")),
+        compaction=(
+            _get(config.for_role("compaction"))
+            if config.compaction_model is not None
+            else None
+        ),
     )

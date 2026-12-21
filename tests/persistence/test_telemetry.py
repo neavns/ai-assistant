@@ -82,3 +82,20 @@ def test_telemetry_logger_records_estimated_cost_for_known_model(tmp_path: Path)
     )
     event = logger.log_llm_call(response)
     assert event.estimated_cost_usd == 0.3
+
+
+def test_telemetry_logger_records_compaction_event(tmp_path: Path) -> None:
+    logger = TelemetryLogger(tmp_path)
+    ev = logger.log_compaction(
+        stage=2,
+        before_tokens=25_000,
+        after_tokens=7_500,
+        saved_tokens=17_500,
+        context_window=32_000,
+        model="gemini-2.5-flash-lite",
+        latency_ms=320.0,
+        role="worker",
+    )
+    assert ev.event_type == "compaction"
+    assert ev.metadata["saved_tokens"] == 17_500
+    assert ev.metadata["stage"] == 2

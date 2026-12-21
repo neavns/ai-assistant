@@ -8,6 +8,7 @@ from agent.core.schemas import Plan, ReviewVerdict, TaskSpec, add_usage
 from agent.core.structured import generate_structured
 from agent.llm.base import LLMClient, Message, TokenUsage
 from agent.persistence.telemetry import TelemetryLogger
+from agent.persistence.transcript import TranscriptLogger
 from agent.prompts.reviewer import (
     FINAL_VERDICT_SYSTEM_PROMPT,
     PROMPT_VERSION,
@@ -44,12 +45,14 @@ class ReviewerAgent:
         client: LLMClient,
         tools: ToolRegistry | None = None,
         telemetry: TelemetryLogger | None = None,
+        transcript: TranscriptLogger | None = None,
         observer: LoopObserver | None = None,
     ) -> None:
         self._config = config
         self._client = client
         self._tools = tools or build_toolset("reviewer", config.project_root, config)
         self._telemetry = telemetry
+        self._transcript = transcript
         self._observer = observer
 
     def review_task(
@@ -152,6 +155,8 @@ class ReviewerAgent:
                 system_instruction=verdict_system_prompt,
                 schema=ReviewVerdict,
                 telemetry=self._telemetry,
+                transcript=self._transcript,
+                role="reviewer",
                 prompt_version=PROMPT_VERSION,
                 stage=stage,
                 on_thought=on_thought,
@@ -169,6 +174,13 @@ class ReviewerAgent:
             system_instruction=REVIEW_INSPECT_SYSTEM_PROMPT,
             max_turns=min(self._config.max_tool_turns, MAX_REVIEW_TURNS),
             telemetry=self._telemetry,
+            transcript=self._transcript,
+            project_root=self._config.project_root,
+            context_window=self._config.effective_context_window,
+            micro_prune_threshold=self._config.micro_prune_threshold,
+            compaction_threshold=self._config.compaction_threshold,
+            role="reviewer",
+            stage=f"{stage}:inspect",
             prompt_version=PROMPT_VERSION,
             observer=self._observer,
         )
@@ -181,6 +193,8 @@ class ReviewerAgent:
             system_instruction=verdict_system_prompt,
             schema=ReviewVerdict,
             telemetry=self._telemetry,
+            transcript=self._transcript,
+            role="reviewer",
             prompt_version=PROMPT_VERSION,
             stage=stage,
             on_thought=on_thought,

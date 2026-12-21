@@ -64,3 +64,27 @@ def test_aggregate_history_computes_rates_retries_and_cost(tmp_path: Path) -> No
     assert summary.total_tokens == 250
     assert summary.estimated_cost_usd == 0.003
     assert summary.total_latency_ms == 800.0
+
+
+def test_aggregate_history_tracks_compactions_and_peak_context_load(tmp_path: Path) -> None:
+    from agent.llm.base import LLMResponse
+    from agent.persistence.telemetry import TelemetryLogger
+
+    telemetry = TelemetryLogger(tmp_path)
+    telemetry.log_llm_call(
+        LLMResponse(model="m", usage=TokenUsage(input_tokens=12_000, output_tokens=200, total_tokens=12_200)),
+        metadata={"context_load_pct": 75.5},
+    )
+    telemetry.log_compaction(
+        stage=2,
+        before_tokens=12_000,
+        after_tokens=4_000,
+        saved_tokens=8_000,
+        context_window=16_000,
+        role="worker",
+    )
+
+    summary = aggregate_history(tmp_path / ".agent" / "history.jsonl")
+    assert summary.compactions == 1
+    assert summary.tokens_saved_by_compaction == 8_000
+    assert summary.peak_context_load_pct == 75.5

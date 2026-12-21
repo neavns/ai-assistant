@@ -26,15 +26,18 @@ class RuntimeMetricsSummary(BaseModel):
     total_tokens: int = 0
     estimated_cost_usd: float = 0.0
     total_latency_ms: float = 0.0
+    compactions: int = 0
+    tokens_saved_by_compaction: int = 0
+    peak_context_load_pct: float = 0.0
 
 
 def aggregate_history(history_path: Path) -> RuntimeMetricsSummary:
-    """Aggregate workflow_run records from a project's .agent/history.jsonl."""
+    """Aggregate workflow_run, llm_call, and compaction records from .agent/history.jsonl."""
     if not history_path.exists():
         return RuntimeMetricsSummary()
 
-    runs = _load_workflow_runs(history_path)
-    if not runs:
+    runs, compactions, tokens_saved, peak_ctx_pct = _scan_history(history_path)
+    if not runs and compactions == 0 and peak_ctx_pct == 0.0:
         return RuntimeMetricsSummary()
 
     completed_runs = sum(1 for r in runs if r.get("state") == "COMPLETED")
@@ -93,11 +96,17 @@ def aggregate_history(history_path: Path) -> RuntimeMetricsSummary:
         total_tokens=total_tokens,
         estimated_cost_usd=round(estimated_cost, 6),
         total_latency_ms=round(total_latency, 2),
+        compactions=compactions,
+        tokens_saved_by_compaction=tokens_saved,
+        peak_context_load_pct=round(peak_ctx_pct, 2),
     )
 
 
-def _load_workflow_runs(history_path: Path) -> list[dict[str, Any]]:
+def _scan_history(history_path: Path) -> tuple[list[dict[str, Any]], int, int, float]:
     runs: list[dict[str, Any]] = []
+    compactions = 0
+    tokens_saved = 0
+    peak_ctx_pct = 0.0
     for line in history_path.read_text(encoding="utf-8").splitlines():
         if not line.strip():
             continue
@@ -105,6 +114,16 @@ def _load_workflow_runs(history_path: Path) -> list[dict[str, Any]]:
             row = json.loads(line)
         except json.JSONDecodeError:
             continue
-        if row.get("event_type") == "workflow_run":
+        etype = row.get("event_type")
+        if etype == "workflow_run":
             runs.append(row)
-    return runs
+        elif etype == "compaction":
+            compactions += 1
+            meta = row.get("metadata") or {}
+            tokens_saved += int(meta.get("saved_tokens") or 0)
+        elif etype == "llm_call":
+            meta = row.get("metadata") or {}
+            pct = float(meta.get("context_load_pct") or 0.0)
+            if pct > peak_ctx_pct:
+                peak_ctx_pct = pct
+    return runs, compactions, tokens_saved, peak_ctx_pct

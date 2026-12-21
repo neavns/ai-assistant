@@ -187,3 +187,32 @@ class TelemetryLogger:
         )
         self.log_event(event)
         return event
+
+    def log_compaction(
+        self,
+        *,
+        stage: int,
+        before_tokens: int,
+        after_tokens: int,
+        saved_tokens: int,
+        context_window: int,
+        model: str | None = None,
+        latency_ms: float = 0.0,
+        role: str = "",
+    ) -> TelemetryEvent:
+        """Record a context compaction event and its token savings in history.jsonl."""
+        event = TelemetryEvent(
+            event_type="compaction",
+            model=model,
+            latency_ms=latency_ms,
+            metadata={
+                "stage": stage,
+                "role": role,
+                "before_tokens": before_tokens,
+                "after_tokens": after_tokens,
+                "saved_tokens": saved_tokens,
+                "context_window": context_window,
+            },
+        )
+        self.log_event(event)
+        return event

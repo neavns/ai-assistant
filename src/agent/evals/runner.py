@@ -22,6 +22,8 @@ from agent.llm.base import LLMClient, TokenUsage
 from agent.llm.factory import RoleClients
 from agent.persistence.store import ProjectStore
 from agent.persistence.telemetry import TelemetryLogger, add_costs
+from agent.persistence.transcript import TranscriptLogger
+from agent.prompts import compaction as comp_prompts
 from agent.prompts import orchestrator as orch_prompts
 from agent.prompts import reviewer as rev_prompts
 from agent.prompts import worker as worker_prompts
@@ -45,6 +47,9 @@ class CaseEvalResult(BaseModel):
     usage: TokenUsage = Field(default_factory=TokenUsage)
     estimated_cost_usd: float | None = None
     latency_ms: float = 0.0
+    peak_context_load_pct: float = 0.0
+    compaction_count: int = 0
+    tokens_saved_by_compaction: int = 0
 
 
 class EvalReport(BaseModel):
@@ -63,6 +68,7 @@ class EvalReport(BaseModel):
     orchestrator_prompt_version: str = orch_prompts.PROMPT_VERSION
     worker_prompt_version: str = worker_prompts.PROMPT_VERSION
     reviewer_prompt_version: str = rev_prompts.PROMPT_VERSION
+    compaction_prompt_version: str = comp_prompts.PROMPT_VERSION
     evaluation_score: float = 0.0
     pass_rate: float = 0.0
     task_completion_rate: float = 0.0
@@ -75,6 +81,9 @@ class EvalReport(BaseModel):
     total_tokens: int = 0
     estimated_cost_usd: float | None = None
     total_latency_ms: float = 0.0
+    peak_context_load_pct: float = 0.0
+    total_compactions: int = 0
+    tokens_saved_by_compaction: int = 0
     cases: list[CaseEvalResult] = Field(default_factory=list)
 
 
@@ -151,25 +160,31 @@ def _run_single_case(
         orch_client = role_clients.orchestrator if role_clients else client
         worker_client = role_clients.worker if role_clients else client
         reviewer_client = role_clients.reviewer if role_clients else client
+        compaction_client = role_clients.compaction if role_clients else None
         telemetry = TelemetryLogger(case_root)
         store = ProjectStore(case_root)
+        transcript = TranscriptLogger(case_root, session_id=store.get_or_create_session_id())
         orch = OrchestratorAgent(
             config=case_cfg,
             client=orch_client,
             worker=WorkerAgent(
                 config=case_cfg.for_role("worker"),
                 client=worker_client,
+                compaction_client=compaction_client,
                 telemetry=telemetry,
+                transcript=transcript,
                 observer=observer,
             ),
             reviewer=ReviewerAgent(
                 config=case_cfg.for_role("reviewer"),
                 client=reviewer_client,
                 telemetry=telemetry,
+                transcript=transcript,
                 observer=observer,
             ),
             store=store,
             telemetry=telemetry,
+            transcript=transcript,
             observer=observer,
         )
 
@@ -183,6 +198,9 @@ def _run_single_case(
         tasks_completed = 0
         retries = 0
         rejections = 0
+        peak_ctx_pct = 0.0
+        compaction_count = 0
+        tokens_saved = 0
         last_state = "FAILED"
 
         for prompt in case.all_prompts:
@@ -213,6 +231,9 @@ def _run_single_case(
             )
             if wf.final_review and not wf.final_review.approved:
                 rejections += 1
+            peak_ctx_pct = max(peak_ctx_pct, wf.peak_context_load_pct)
+            compaction_count += wf.compaction_count
+            tokens_saved += wf.tokens_saved_by_compaction
 
         verify_out = execute_command(
             case_root,
@@ -237,6 +258,9 @@ def _run_single_case(
             usage=agg_usage,
             estimated_cost_usd=agg_cost,
             latency_ms=round(agg_latency, 2),
+            peak_context_load_pct=round(peak_ctx_pct, 2),
+            compaction_count=compaction_count,
+            tokens_saved_by_compaction=tokens_saved,
         )
 
 
@@ -281,6 +305,9 @@ def _build_report(config: AgentConfig, results: list[CaseEvalResult]) -> EvalRep
         total_tokens=agg_usage.total_tokens,
         estimated_cost_usd=total_cost,
         total_latency_ms=round(sum(r.latency_ms for r in results), 2),
+        peak_context_load_pct=round(max((r.peak_context_load_pct for r in results), default=0.0), 2),
+        total_compactions=sum(r.compaction_count for r in results),
+        tokens_saved_by_compaction=sum(r.tokens_saved_by_compaction for r in results),
         cases=results,
     )
 

@@ -1,14 +1,34 @@
-"""Cache-aware in-loop context deduplication and stale tool-output pruning."""
+"""Stage 1 cache-aware in-loop context deduplication and stale tool-output pruning."""
 
 from __future__ import annotations
+
+from collections.abc import Sequence
 
 from agent.llm.base import Message, ToolCall
 
 DEFAULT_PRUNE_CHAR_THRESHOLD = 16_000
 STALE_OUTPUT_TURNS = 4
 BULKY_OUTPUT_CHARS = 400
+BULKY_CMD_CHARS = 600
 _WRITE_TOOLS = {"write_file", "edit_file", "replace_lines"}
 _STALE_PRUNABLE_TOOLS = {"list_files", "search_files"}
+
+
+def estimate_chars(messages: Sequence[Message]) -> int:
+    """Estimate total character volume across messages and tool outputs."""
+    total = 0
+    for msg in messages:
+        total += len(msg.content)
+        for tc in msg.tool_calls:
+            total += len(tc.name) + len(str(tc.args))
+        for tr in msg.tool_results:
+            total += len(tr.output)
+    return total
+
+
+def estimate_tokens(messages: Sequence[Message]) -> int:
+    """Rough offline token estimate (~4 chars/token) used when prompt_tokens is absent."""
+    return max(1, estimate_chars(messages) // 4)
 
 
 def prune_loop_context(
@@ -17,12 +37,12 @@ def prune_loop_context(
     char_threshold: int = DEFAULT_PRUNE_CHAR_THRESHOLD,
     stale_after_turns: int = STALE_OUTPUT_TURNS,
 ) -> bool:
-    """Deduplicate superseded reads and prune old bulky search/list outputs above threshold.
+    """Deduplicate superseded reads and prune old bulky tool_results above threshold.
 
-    Returns True if any tool output was stubbed. Skips mutation entirely below
-    `char_threshold` so prefix KV caches stay intact on short loops.
+    Mutates ONLY `tool_results` (never assistant `tool_calls` or `thought_signature`).
+    Returns True if any tool output was stubbed or shortened.
     """
-    if _estimate_chars(messages) <= char_threshold:
+    if estimate_chars(messages) <= char_threshold:
         return False
 
     call_args = _index_tool_calls(messages)
@@ -32,9 +52,10 @@ def prune_loop_context(
 
     seen_read_keys: set[tuple[str, int | None, int | None]] = set()
     modified_paths: set[str] = set()
+    seen_latest_command = False
     changed = False
 
-    # Walk newest -> oldest so newer reads/writes supersede older ones.
+    # Walk newest -> oldest so newer reads/writes/commands supersede older ones.
     total_tool_turns = len(tool_msg_indices)
     for rev_pos, msg_idx in enumerate(reversed(tool_msg_indices)):
         turn_age = rev_pos  # 0 = newest tool-result turn
@@ -58,6 +79,17 @@ def prune_loop_context(
                     seen_read_keys.add(key)
                 continue
 
+            if tr.name == "execute_command":
+                if not seen_latest_command:
+                    seen_latest_command = True
+                    continue
+                if turn_age >= 2 and len(tr.output) > BULKY_CMD_CHARS:
+                    trimmed = _trim_command_output(tr.output)
+                    if trimmed != tr.output:
+                        tr.output = trimmed
+                        changed = True
+                continue
+
             if (
                 tr.name in _STALE_PRUNABLE_TOOLS
                 and turn_age >= stale_after_turns
@@ -72,13 +104,15 @@ def prune_loop_context(
     return changed
 
 
-def _estimate_chars(messages: list[Message]) -> int:
-    total = 0
-    for msg in messages:
-        total += len(msg.content)
-        for tr in msg.tool_results:
-            total += len(tr.output)
-    return total
+def _trim_command_output(output: str) -> str:
+    """Keep header (exit code) and last 5 non-empty lines of an older bulky command output."""
+    lines = [line for line in output.splitlines() if line.strip()]
+    if len(lines) <= 6:
+        return output
+    header = lines[0]
+    tail = "\n".join(lines[-5:])
+    omitted = len(output) - len(header) - len(tail)
+    return f"{header}\n[pruned {max(0, omitted)} chars of older command output]\n{tail}"
 
 
 def _index_tool_calls(messages: list[Message]) -> dict[str, dict[str, object]]:

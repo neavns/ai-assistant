@@ -9,6 +9,7 @@ from pydantic import BaseModel, ValidationError
 from agent.core.schemas import add_usage
 from agent.llm.base import LLMClient, Message, RepetitionLoopError, StreamCallback, TokenUsage
 from agent.persistence.telemetry import TelemetryLogger
+from agent.persistence.transcript import TranscriptLogger
 
 T = TypeVar("T", bound=BaseModel)
 
@@ -33,6 +34,8 @@ def generate_structured(
     system_instruction: str,
     schema: type[T],
     telemetry: TelemetryLogger | None = None,
+    transcript: TranscriptLogger | None = None,
+    role: str = "",
     prompt_version: str | None = None,
     stage: str = "",
     max_retries: int = 2,
@@ -78,6 +81,14 @@ def generate_structured(
                 response,
                 prompt_version=prompt_version,
                 metadata={"stage": stage, "attempt": attempt + 1},
+            )
+        if transcript:
+            transcript.log_llm_turn(
+                response,
+                role=role,
+                stage=stage,
+                turn=attempt + 1,
+                prompt_version=prompt_version,
             )
 
         if isinstance(response.parsed, schema):

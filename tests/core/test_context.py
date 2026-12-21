@@ -55,5 +55,22 @@ def test_prune_stubs_stale_bulky_list_files_but_keeps_latest_command() -> None:
     ]
     assert prune_loop_context(msgs, char_threshold=100, stale_after_turns=4) is True
     assert msgs[2].tool_results[0].output == "[pruned older list_files output]"
-    # execute_command output is preserved!
+    # Latest execute_command output is preserved!
     assert "FAILED test_a" in msgs[4].tool_results[0].output
+
+
+def test_prune_trims_older_bulky_command_output_and_never_mutates_tool_calls() -> None:
+    big_log = "Exit code: 1\n" + "\n".join(f"log line {i} " + ("x" * 40) for i in range(40)) + "\nAssertionError: boom"
+    msgs = [
+        Message(role="user", content="Run tests"),
+        *_turn_pair("c1", "execute_command", {"command": "pytest"}, big_log),
+        *_turn_pair("c2", "write_file", {"path": "a.py", "content": "x = 1\n" * 50}, "Wrote a.py"),
+        *_turn_pair("c3", "execute_command", {"command": "pytest"}, "Exit code: 0\n1 passed"),
+    ]
+    assert prune_loop_context(msgs, char_threshold=100) is True
+    trimmed = msgs[2].tool_results[0].output
+    assert trimmed.startswith("Exit code: 1")
+    assert "AssertionError: boom" in trimmed
+    assert "pruned" in trimmed
+    # Assistant tool_calls arguments are NEVER mutated (preserves Gemini thought_signature integrity)
+    assert msgs[3].tool_calls[0].args["content"] == "x = 1\n" * 50

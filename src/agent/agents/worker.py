@@ -7,6 +7,7 @@ from agent.core.loop import LoopObserver, run_tool_loop
 from agent.core.schemas import Plan, TaskResult, TaskSpec
 from agent.llm.base import LLMClient, Message
 from agent.persistence.telemetry import TelemetryLogger
+from agent.persistence.transcript import TranscriptLogger
 from agent.prompts.worker import PROMPT_VERSION, WORKER_SYSTEM_PROMPT
 from agent.tools.registry import ToolRegistry, build_toolset
 
@@ -57,14 +58,18 @@ class WorkerAgent:
         *,
         config: AgentConfig,
         client: LLMClient,
+        compaction_client: LLMClient | None = None,
         tools: ToolRegistry | None = None,
         telemetry: TelemetryLogger | None = None,
+        transcript: TranscriptLogger | None = None,
         observer: LoopObserver | None = None,
     ) -> None:
         self._config = config
         self._client = client
+        self._compaction_client = compaction_client
         self._tools = tools or build_toolset("worker", config.project_root, config)
         self._telemetry = telemetry
+        self._transcript = transcript
         self._observer = observer
 
     def execute_task(
@@ -88,6 +93,14 @@ class WorkerAgent:
             system_instruction=WORKER_SYSTEM_PROMPT,
             max_turns=self._config.max_tool_turns,
             telemetry=self._telemetry,
+            transcript=self._transcript,
+            project_root=self._config.project_root,
+            compaction_client=self._compaction_client,
+            context_window=self._config.effective_context_window,
+            micro_prune_threshold=self._config.micro_prune_threshold,
+            compaction_threshold=self._config.compaction_threshold,
+            role="worker",
+            stage=f"worker:{task.id}",
             prompt_version=PROMPT_VERSION,
             observer=self._observer,
         )
@@ -100,4 +113,8 @@ class WorkerAgent:
             usage=loop_result.usage,
             estimated_cost_usd=loop_result.estimated_cost_usd,
             latency_ms=loop_result.total_latency_ms,
+            recent_actions=loop_result.action_summary,
+            peak_context_load_pct=loop_result.peak_context_load_pct,
+            compaction_count=loop_result.compaction_count,
+            tokens_saved_by_compaction=loop_result.tokens_saved_by_compaction,
         )
