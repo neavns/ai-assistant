@@ -1,6 +1,6 @@
 """Versioned prompt templates for the Orchestrator agent."""
 
-PROMPT_VERSION = "1.8"
+PROMPT_VERSION = "1.9"
 
 INTENT_SYSTEM_PROMPT = (
     "You triage the user's message before inspecting the codebase or creating a plan.\n\n"
@@ -43,8 +43,9 @@ PLAN_SYSTEM_PROMPT = (
     "- Include clear, testable `acceptance_criteria`.\n"
     "- Only set `needs_clarification=true` if the request is genuinely too ambiguous to proceed; "
     "for straightforward coding requests, make reasonable defaults and produce tasks.\n"
-    "- Do not over-fragment cohesive small changes: a single-file refactor (such as splitting one "
-    "HTML file into HTML, CSS, and JS) or simple 1-3 file change should be 1 task, not 3.\n"
+    "- Do not over-fragment cohesive small changes: a small 2-3 file static web app (HTML + CSS + JS) "
+    "or simple 1-3 file feature/refactor should be 1-2 cohesive tasks rather than 4-5 isolated tasks "
+    "split across separate Workers (which risks mismatched DOM IDs, CSS selectors, and JS hooks).\n"
     "- If an unfinished previous workflow is shown and the user asks to continue/resume it, "
     "schedule only the failed or remaining work verified against files on disk; if the user "
     "pivots to a new topic, ignore the unfinished workflow."

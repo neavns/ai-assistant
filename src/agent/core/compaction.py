@@ -104,9 +104,8 @@ class CompactionController:
         reported_tokens = latest_input_tokens if latest_input_tokens > 0 else est_before
         load_ratio = reported_tokens / self.context_window
 
-        # Stage 1: zero-LLM deterministic micro-pruning (tool_results only)
-        stage1_threshold = 0 if load_ratio >= self.micro_prune_threshold else self.prune_char_threshold
-        if prune_loop_context(messages, char_threshold=stage1_threshold):
+        # Stage 1: zero-LLM deterministic micro-pruning (only once load reaches threshold)
+        if load_ratio >= self.micro_prune_threshold and prune_loop_context(messages, char_threshold=0):
             est_after = estimate_tokens(messages)
             saved = max(0, est_before - est_after)
             if saved > 0:

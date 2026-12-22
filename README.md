@@ -1,62 +1,119 @@
 # Mini Agentic Coding Workflow
 
-A minimal, custom-orchestrated coding assistant in Python using `google-genai`, Pydantic, Typer, and Rich.
+A minimal, framework-free multi-agent coding assistant written in Python (`google-genai`, Pydantic, Typer, Rich). Python owns the workflow state machine, safety boundaries, verification, and context management—supporting both cloud models (Google GenAI) and local OpenAI-compatible servers (Ollama, LM Studio, llama.cpp, vLLM), including hybrid per-role routing.
 
-# Evaluation dashboard
+**Evaluation Dashboard:** https://neavns.github.io/ai-assistant/
 
-[https://neavns.github.io/ai-assistant/](https://neavns.github.io/ai-assistant/)
+---
 
-## Current Capabilities (Phases 1–6)
+## Architecture
 
-Runs an **Orchestrator → Worker → Reviewer** workflow with persistent project context, local or cloud models, and an automated evaluation suite:
-
-- **Orchestrator**: Triages intent (`proceed` / `reply_only` / `cancel` and `new_task` vs `follow_up`), inspects the codebase read-only, generates a Pydantic-validated `Plan` (with 1-shot plan repair on invalid dependencies), asks for clarification when ambiguous, and delegates tasks sequentially via a Python state machine.
-- **Workers**: Execute one task at a time with a **fresh context per task**, using full file and shell tools (`read_file`, `write_file`, `edit_file`, `list_files`, `search_files`, `execute_command`), turn-budget warnings, and repeat-call detection.
-- **Reviewer**: Independently verifies each task and performs a final acceptance review using read-only file tools + `execute_command`, returning Pydantic-validated `ReviewVerdict`s. Rejected tasks trigger Worker rework loops; rejected final reviews route back to the Orchestrator to plan targeted fix tasks under separate retry limits.
-- **Persistent project context**: Automatically saves and reloads `.agent/project.json`, `.agent/context.json`, and structured `workflow_run` history in `.agent/history.jsonl` so follow-up sessions continue seamlessly (reset with `--new` or `/clear`).
-- **Model backends**: Supports Google GenAI (`AGENT_PROVIDER=genai`) and generic local/self-hosted HTTP chat-completions servers (`AGENT_PROVIDER=local`, `AGENT_BASE_URL=...`) with streaming thoughts, tool calling, and cost estimation.
-- **Evaluation & metrics**: Predefined deterministic coding eval cases (`make eval`), runtime metrics aggregation from `history.jsonl` (`make metrics`), prompt/model version tracking, and baseline diffing (`agent-eval compare`).
-- **Safety boundaries**: Confines file access to the target project root, excludes `.agent/` and `.git/`, truncates large outputs, enforces shell timeouts with process-group cleanup, and blocks destructive commands (`rm -rf /`, `git push`, `sudo`, etc.).
-- **Telemetry**: Logs token usage, latency, and tool calls to `.agent/history.jsonl` and automatically adds `.agent/` to `.gitignore`.
-
-## Quick Start
-
-```bash
-# 1. Create .venv (Python 3.13) and install dependencies
-make setup
-
-# 2. Add your API key to .env
-# GEMINI_API_KEY=your-key
-# AGENT_MODEL=gemini-2.5-flash
-
-# 3. Start the interactive CLI
-make run
-# Or target another directory:
-make run PROJECT=./my-project
+```text
+Terminal UI (Typer + Rich)
+    │
+    ▼
+Orchestrator ───► Intent triage · Read-only inspection · Pydantic Plan · Replanning
+    │
+    ▼
+Worker ─────────► Fresh context per task · File & shell tools · Instant syntax checks
+    │             ActionLedger (loop/oscillation/stall guards) · Two-stage compaction
+    ▼
+Reviewer ───────► 1-shot diff + auto-verify (syntax/tests) · Read-only fallback
+    │
+    ▼
+.agent/ Storage ► project.json · context.json · history.jsonl · sessions/<id>.jsonl
 ```
 
-Interactive commands: `/clear` (reset conversation), `/exit` (quit).
+### Key Components
+
+- **Orchestrator (`src/agent/agents/orchestrator.py`, `planner.py`)**: Triages intent (`proceed` / `reply_only` / `cancel`, `new_task` vs `follow_up`), inspects existing projects read-only, builds Pydantic-validated task plans with dependency validation and 1-shot repair, and coordinates sequential execution and rework via an explicit Python state machine (`core/state.py`).
+- **Workers (`src/agent/agents/worker.py`, `core/loop.py`)**: Execute one task at a time with a fresh context, project-confined file tools (`read_file` with line ranges, `write_file`, `edit_file`, `replace_lines`, `list_files`, `search_files`), `execute_command`, instant syntax checks (`tools/verify.py`), and pre-task snapshots (`tools/snapshot.py`) for clean rollback on failed/exhausted attempts.
+- **Reviewer (`src/agent/agents/reviewer.py`)**: Performs task-level and final acceptance reviews using exact unified diffs + deterministic syntax/test output in a single structured call, falling back to read-only inspection + shell tools when diffs are truncated.
+- **Loop & Context Management (`core/actions.py`, `core/compaction.py`, `core/context.py`)**:
+  - **Action Ledger**: Tracks tool calls, post-edit `sha256` file hashes, and command failure signatures to detect exact repeats, 2-step ping-pong, Do → Undo → Redo file oscillation, read-only spin, and repeated full-file rewrites.
+  - **Two-Stage Compaction**: Tracks real `input_tokens / context_window` per turn; runs zero-LLM Stage 1 micro-pruning at ≥60% load and structured LLM Stage 2 compaction at ≥75% (with turn-boundary safety, Action Ledger pinning, cooldown, and anti-thrash floor).
+- **Persistence (`.agent/`, automatically `.gitignore`d)**:
+  - `project.json` — project metadata.
+  - `context.json` — working summary, active session ID, and advisory `unfinished_run` checkpoint so typing `continue` resumes failed multi-task workflows even across restarts.
+  - `history.jsonl` — lightweight telemetry (tokens, latency, cost, context load, compaction events) and `workflow_run` records for metrics/evals.
+  - `sessions/<id>.jsonl` — append-only verbatim transcript including raw model `thoughts` (stored on disk only, never re-injected into prompts).
+- **Safety Boundaries (`tools/safety.py`, `tools/shell.py`)**: Confines all file operations to `project_root`, excludes `.agent/` and `.git/`, caps tool outputs, enforces shell timeouts with process-group cleanup, and blocks destructive commands (`rm -rf /`, `git push`, `sudo`, etc.).
+
+---
+
+## How to Run
+
+### 1. Setup
+
+```bash
+# Create .venv (Python 3.13) and install in editable mode
+make setup
+
+# Copy env template and configure your provider/model
+cp .env-example .env
+```
+
+### 2. Configure `.env`
+
+**Cloud (Google GenAI):**
+```env
+GEMINI_API_KEY=your-api-key
+AGENT_PROVIDER=genai
+AGENT_MODEL=gemini-2.5-flash
+```
+
+**Local server (LM Studio, Ollama, llama.cpp, vLLM):**
+```env
+AGENT_PROVIDER=local
+AGENT_BASE_URL=http://localhost:11434/v1
+AGENT_MODEL=qwen3.5-9b
+AGENT_CONTEXT_WINDOW=32768
+```
+
+You can also mix models per role (`AGENT_ORCHESTRATOR_*`, `AGENT_WORKER_*`, `AGENT_REVIEWER_*`, `AGENT_COMPACTION_*`) and tune `AGENT_REASONING_EFFORT`, `AGENT_MAX_THOUGHT_CHARS`, and `AGENT_COMPACTION_THRESHOLD` — see [`.env-example`](./.env-example) for all options.
+
+### 3. Start the Interactive CLI
+
+```bash
+# Run in current directory (loads .env)
+make run
+
+# Target a specific project directory
+make run PROJECT=./my-project
+
+# Start a fresh session (archives previous session log)
+make run PROJECT=./my-project ARGS="--new"
+```
+
+Interactive commands: `continue` (resume unfinished work), `/clear` or `/new` (reset context & start a fresh session), `/exit` (quit).
+
+---
 
 ## Testing & Evaluation
 
 ```bash
-# Unit tests (offline, mocked LLMClient)
+# Offline unit test suite (mocked LLMClient)
 make test
 
-# Aggregate runtime metrics from .agent/history.jsonl
+# Aggregate runtime metrics from a project's .agent/history.jsonl
 make metrics PROJECT=./my-project
 
-# Run predefined coding eval cases (saves JSON report to .eval_results/)
+# Run deterministic coding eval suite (saves JSON report to .eval_results/)
 make eval
-# Or compare a local model against a saved baseline:
-make eval ARGS="--provider local --model qwen3:14b --baseline .eval_results/<baseline>.json"
+
+# Compare a model against a saved baseline
+make eval ARGS="--provider local --model qwen3.5-9b --baseline .eval_results/<baseline>.json"
+
+# Rebuild static HTML evaluation dashboard (docs/index.html)
+make dashboard
 ```
 
-## Roadmap Status
+---
 
-- [x] **Phase 1** — Foundation (CLI, `GenAIClient`, telemetry)
-- [x] **Phase 2** — Code Execution (file/shell tools, safety guardrails, bounded tool loop, live thinking UI)
-- [x] **Phase 3** — Orchestration (Orchestrator + fresh-context Workers)
-- [x] **Phase 4** — Review & Verification (task-level and final Reviewer)
-- [x] **Phase 5** — Context & Persistence (`.agent/project.json`, `context.json`, follow-ups)
-- [x] **Phase 6** — Evaluation (metrics aggregation, deterministic regression suite, baseline comparison)
+## Design Docs & ADRs
+
+- [plan.md](./plan.md) — Core multi-agent architecture and Phases 1–6 roadmap
+- [harness-plan.md](./harness-plan.md) — Local-model reliability, diff-based review, and role routing
+- [context-plan.md](./context-plan.md) — Verbatim transcripts, Action Ledger, and two-stage compaction
+- [adr/README.md](./adr/README.md) — Architecture Decision Records (ADRs)
+- [agents.md](./agents.md) — Engineering and modularity guidelines

@@ -13,8 +13,11 @@ DEFAULT_LOCAL_BASE_URL = "http://localhost:11434/v1"
 DEFAULT_LOCAL_CONTEXT_WINDOW = 128_000
 DEFAULT_CLOUD_CONTEXT_WINDOW = 128_000
 DEFAULT_MAX_ACTIVE_CONTEXT_TOKENS = 100_000
+DEFAULT_MAX_THOUGHT_CHARS = 12_000
 ProviderType = Literal["genai", "local"]
 AgentRole = Literal["orchestrator", "worker", "reviewer", "compaction"]
+ReasoningEffort = Literal["none", "minimal", "low", "medium", "high"]
+_VALID_REASONING_EFFORTS = {"none", "minimal", "low", "medium", "high"}
 
 MODEL_CONTEXT_WINDOWS: dict[str, int] = {
     "gemini-4-": 1_000_000,
@@ -46,6 +49,7 @@ class RoleModelConfig(BaseModel):
   temperature: float | None = Field(default=None, ge=0.0, le=2.0)
   max_tokens: int | None = Field(default=None, ge=64)
   context_window: int | None = Field(default=None, ge=1024)
+  reasoning_effort: ReasoningEffort | None = None
 
 
 class AgentConfig(BaseModel):
@@ -56,7 +60,10 @@ class AgentConfig(BaseModel):
   api_key: str | None = Field(default=None, description="API key (optional for local servers)")
   base_url: str | None = Field(default=None, description="Base URL for local HTTP LLM server")
   temperature: float | None = Field(default=None, ge=0.0, le=2.0)
+  frequency_penalty: float | None = Field(default=None, ge=-2.0, le=2.0)
   max_tokens: int | None = Field(default=None, ge=64)
+  reasoning_effort: ReasoningEffort | None = None
+  max_thought_chars: int = Field(default=DEFAULT_MAX_THOUGHT_CHARS, ge=500)
   context_window: int | None = Field(default=None, ge=1024)
   micro_prune_threshold: float = Field(default=0.60, ge=0.3, le=0.9)
   compaction_threshold: float = Field(default=0.75, ge=0.4, le=0.95)
@@ -96,6 +103,9 @@ class AgentConfig(BaseModel):
             "temperature": (override.temperature if override.temperature is not None else self.temperature),
             "max_tokens": (override.max_tokens if override.max_tokens is not None else self.max_tokens),
             "context_window": (override.context_window if override.context_window is not None else self.context_window),
+            "reasoning_effort": (
+                override.reasoning_effort if override.reasoning_effort is not None else self.reasoning_effort
+            ),
         })
 
   def role_model_summary(self) -> dict[str, str]:
@@ -147,6 +157,14 @@ class AgentConfig(BaseModel):
       temperature = 0.6
     raw_max_tokens = os.environ.get("AGENT_MAX_TOKENS")
     max_tokens = int(raw_max_tokens) if raw_max_tokens and raw_max_tokens.isdigit() else None
+    frequency_penalty = _parse_optional_float(os.environ.get("AGENT_FREQUENCY_PENALTY"))
+    reasoning_effort = _parse_reasoning_effort(os.environ.get("AGENT_REASONING_EFFORT"))
+    raw_thought_chars = os.environ.get("AGENT_MAX_THOUGHT_CHARS")
+    max_thought_chars = (
+        int(raw_thought_chars)
+        if raw_thought_chars and raw_thought_chars.isdigit()
+        else DEFAULT_MAX_THOUGHT_CHARS
+    )
     raw_ctx = os.environ.get("AGENT_CONTEXT_WINDOW")
     context_window = int(raw_ctx) if raw_ctx and raw_ctx.isdigit() else None
     raw_active = os.environ.get("AGENT_MAX_ACTIVE_CONTEXT_TOKENS")
@@ -166,6 +184,7 @@ class AgentConfig(BaseModel):
         default_temperature=temperature,
         default_max_tokens=max_tokens,
         default_context_window=context_window,
+        default_reasoning_effort=reasoning_effort,
     )
     worker_override = _role_override_from_env(
         "WORKER",
@@ -175,6 +194,7 @@ class AgentConfig(BaseModel):
         default_temperature=temperature,
         default_max_tokens=max_tokens,
         default_context_window=context_window,
+        default_reasoning_effort=reasoning_effort,
     )
     reviewer_override = _role_override_from_env(
         "REVIEWER",
@@ -184,6 +204,7 @@ class AgentConfig(BaseModel):
         default_temperature=temperature,
         default_max_tokens=max_tokens,
         default_context_window=context_window,
+        default_reasoning_effort=reasoning_effort,
     )
     compaction_override = _role_override_from_env(
         "COMPACTION",
@@ -193,6 +214,7 @@ class AgentConfig(BaseModel):
         default_temperature=temperature,
         default_max_tokens=max_tokens,
         default_context_window=context_window,
+        default_reasoning_effort=reasoning_effort,
     )
     return cls(
         provider=resolved_provider,
@@ -200,7 +222,10 @@ class AgentConfig(BaseModel):
         api_key=api_key,
         base_url=resolved_base_url,
         temperature=temperature,
+        frequency_penalty=frequency_penalty,
         max_tokens=max_tokens,
+        reasoning_effort=reasoning_effort,
+        max_thought_chars=max_thought_chars,
         context_window=context_window,
         compaction_threshold=compaction_threshold,
         max_active_context_tokens=max_active_ctx,
@@ -213,6 +238,24 @@ class AgentConfig(BaseModel):
     )
 
 
+def _parse_optional_float(raw: str | None) -> float | None:
+  if raw is None or not raw.strip():
+    return None
+  try:
+    return float(raw.strip())
+  except ValueError:
+    return None
+
+
+def _parse_reasoning_effort(raw: str | None) -> ReasoningEffort | None:
+  if raw is None:
+    return None
+  cleaned = raw.strip().lower()
+  if cleaned in _VALID_REASONING_EFFORTS:
+    return cleaned  # type: ignore[return-value]
+  return None
+
+
 def _role_override_from_env(
     role_prefix: str,
     *,
@@ -222,15 +265,17 @@ def _role_override_from_env(
     default_temperature: float | None,
     default_max_tokens: int | None,
     default_context_window: int | None = None,
+    default_reasoning_effort: ReasoningEffort | None = None,
 ) -> RoleModelConfig | None:
-  """Parse AGENT_<ROLE>_{PROVIDER,MODEL,BASE_URL,TEMPERATURE,MAX_TOKENS,CONTEXT_WINDOW}."""
+  """Parse AGENT_<ROLE>_{PROVIDER,MODEL,BASE_URL,TEMPERATURE,MAX_TOKENS,CONTEXT_WINDOW,REASONING_EFFORT}."""
   raw_provider = os.environ.get(f"AGENT_{role_prefix}_PROVIDER")
   raw_model = os.environ.get(f"AGENT_{role_prefix}_MODEL")
   raw_base_url = os.environ.get(f"AGENT_{role_prefix}_BASE_URL")
   raw_temp = os.environ.get(f"AGENT_{role_prefix}_TEMPERATURE")
   raw_max_tok = os.environ.get(f"AGENT_{role_prefix}_MAX_TOKENS")
   raw_ctx = os.environ.get(f"AGENT_{role_prefix}_CONTEXT_WINDOW")
-  if not any((raw_provider, raw_model, raw_base_url, raw_temp, raw_max_tok, raw_ctx)):
+  raw_effort = os.environ.get(f"AGENT_{role_prefix}_REASONING_EFFORT")
+  if not any((raw_provider, raw_model, raw_base_url, raw_temp, raw_max_tok, raw_ctx, raw_effort)):
     return None
 
   provider: ProviderType = ("local" if (raw_provider or default_provider).strip().lower() == "local" else "genai")
@@ -246,6 +291,7 @@ def _role_override_from_env(
       pass
   max_tokens = (int(raw_max_tok) if raw_max_tok and raw_max_tok.isdigit() else default_max_tokens)
   context_window = (int(raw_ctx) if raw_ctx and raw_ctx.isdigit() else default_context_window)
+  reasoning_effort = _parse_reasoning_effort(raw_effort) or default_reasoning_effort
   return RoleModelConfig(
       provider=provider,
       model=model,
@@ -253,4 +299,5 @@ def _role_override_from_env(
       temperature=temperature,
       max_tokens=max_tokens,
       context_window=context_window,
+      reasoning_effort=reasoning_effort,
   )

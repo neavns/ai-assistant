@@ -111,6 +111,13 @@ def test_context_window_defaults_and_compaction_role_override(
 
     monkeypatch.setenv("AGENT_PROVIDER", "local")
     monkeypatch.delenv("AGENT_CONTEXT_WINDOW", raising=False)
+    monkeypatch.setenv("AGENT_REASONING_EFFORT", "medium")
+    monkeypatch.setenv("AGENT_WORKER_REASONING_EFFORT", "low")
+    monkeypatch.setenv("AGENT_MAX_THOUGHT_CHARS", "15000")
     local_cfg = AgentConfig.from_env(project_root=tmp_path, provider="local", model="qwen3:14b")
-    assert local_cfg.raw_context_window == 16_384
-    assert local_cfg.effective_context_window == 16_384
+    assert local_cfg.raw_context_window == 128_000
+    assert local_cfg.effective_context_window == 100_000
+    assert local_cfg.reasoning_effort == "medium"
+    assert local_cfg.max_thought_chars == 15_000
+    assert local_cfg.for_role("worker").reasoning_effort == "low"
+    assert local_cfg.for_role("orchestrator").reasoning_effort == "medium"

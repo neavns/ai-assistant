@@ -27,7 +27,7 @@ if TYPE_CHECKING:
 DEFAULT_HTTP_TIMEOUT = 180
 DEFAULT_STRUCTURED_MAX_TOKENS = 2048
 MAX_CONSECUTIVE_REPEAT_LINES = 4
-MAX_THOUGHT_CHARS = 3500
+MAX_THOUGHT_CHARS = 12_000
 TransportFn = Callable[[urllib.request.Request, int], Any]
 
 
@@ -87,7 +87,9 @@ def _build_payload(
     tools: Sequence[ToolSpec] | None,
     stream: bool,
     temperature: float | None = None,
+    frequency_penalty: float | None = None,
     max_tokens: int | None = None,
+    reasoning_effort: str | None = None,
 ) -> dict[str, Any]:
     """Construct the JSON request body for /v1/chat/completions."""
     body: dict[str, Any] = {
@@ -97,9 +99,12 @@ def _build_payload(
     }
     if temperature is not None:
         body["temperature"] = temperature
-        body["frequency_penalty"] = 0.15
+    if frequency_penalty is not None:
+        body["frequency_penalty"] = frequency_penalty
     if max_tokens is not None:
         body["max_tokens"] = max_tokens
+    if reasoning_effort is not None:
+        body["reasoning_effort"] = reasoning_effort
     if stream:
         body["stream_options"] = {"include_usage": True}
     if tools:
@@ -196,7 +201,10 @@ class HTTPLLMClient:
         self._endpoint = _resolve_endpoint(config.base_url)
         self._api_key = config.api_key
         self._temperature = config.temperature
+        self._frequency_penalty = config.frequency_penalty
         self._max_tokens = config.max_tokens
+        self._reasoning_effort = config.reasoning_effort
+        self._max_thought_chars = config.max_thought_chars
         self._transport = transport or (lambda req, t: urllib.request.urlopen(req, timeout=t))
         self._timeout = timeout_seconds
 
@@ -225,7 +233,9 @@ class HTTPLLMClient:
             tools=tools,
             stream=use_stream,
             temperature=self._temperature,
+            frequency_penalty=self._frequency_penalty,
             max_tokens=effective_max_tokens,
+            reasoning_effort=self._reasoning_effort,
         )
         req = self._build_request(body)
         start = time.perf_counter()
@@ -296,9 +306,10 @@ class HTTPLLMClient:
                     raise RepetitionLoopError(
                         "Local model entered a repetition loop while thinking; aborted turn."
                     )
-                if thought_chars > MAX_THOUGHT_CHARS:
+                if thought_chars > self._max_thought_chars:
                     raise RepetitionLoopError(
-                        "Local model exceeded per-turn thinking budget; aborted turn."
+                        f"Local model exceeded per-turn thinking budget "
+                        f"({self._max_thought_chars} chars); aborted turn."
                     )
             content = delta.get("content") or ""
             if content:

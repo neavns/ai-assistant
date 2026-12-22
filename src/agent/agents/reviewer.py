@@ -184,9 +184,14 @@ class ReviewerAgent:
             prompt_version=PROMPT_VERSION,
             observer=self._observer,
         )
-        verdict_prompt = f"{brief}\n\n## Inspection Findings\n{inspect.final_text}"
-        if evidence:
-            verdict_prompt = f"{brief}\n\n{evidence}\n\n## Inspection Findings\n{inspect.final_text}"
+        verdict_parts = [brief]
+        if diff_summary is not None and diff_summary.changed_files:
+            changed = ", ".join(diff_summary.changed_files)
+            verdict_parts.append(f"## Changed Files\n{changed}")
+        if verify_output:
+            verdict_parts.append(f"## Deterministic Verification Output\n{verify_output}")
+        verdict_parts.append(f"## Inspection Findings\n{inspect.final_text}")
+        verdict_prompt = "\n\n".join(verdict_parts)
         verdict, v_usage, v_latency, v_calls = generate_structured(
             client=self._client,
             prompt=verdict_prompt,

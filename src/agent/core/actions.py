@@ -14,12 +14,20 @@ from pydantic import BaseModel
 from agent.tools.safety import SafetyError, resolve_safe_path
 
 WRITE_TOOLS = {"write_file", "edit_file", "replace_lines"}
+READ_ONLY_TOOLS = {"read_file", "list_files", "search_files"}
 REPEAT_CALL_THRESHOLD = 2
 RECENT_SIG_WINDOW = 8
 CMD_THRASH_WARN_COUNT = 3
 CMD_THRASH_ABORT_COUNT = 4
 OSCILLATION_ABORT_COUNT = 2
+READ_STALL_WARN_TURNS = 6
+READ_STALL_ABORT_TURNS = 9
+REWRITE_WARN_COUNT = 4
+REWRITE_ABORT_COUNT = 5
 _TIMING_RE = re.compile(r"\b\d+(?:\.\d+)?\s*(?:ms|s|sec|seconds)\b")
+_FAILURE_MARKER_RE = re.compile(
+    r"(?:^|\n)\s*(?:✗|✘|FAIL(?:ED)?\b|(?:Assertion|Type|Reference|Syntax|Runtime)?Error:)"
+)
 
 
 class ActionEntry(BaseModel):
@@ -55,6 +63,9 @@ class ActionLedger:
         self._oscillation_count = 0
         self._last_cmd_fail_sig: str | None = None
         self._consecutive_cmd_fails = 0
+        self._consecutive_read_turns = 0
+        self._last_read_turn = -1
+        self._full_rewrites: dict[str, int] = {}
 
     def capture_initial_state(self, tool_name: str, args: dict[str, Any]) -> None:
         """Record pre-edit hash (turn 0) the first time a file is about to be modified."""
@@ -119,6 +130,13 @@ class ActionLedger:
                 warnings.append(cmd_warn)
             if cmd_abort and not abort_reason:
                 abort_reason = cmd_abort
+
+        # 4. Read-only exploration spin & repeated full-file rewrite thrash
+        stall_warn, stall_abort = self._check_stall_and_rewrites(tool_name, target, turn, is_error)
+        if stall_warn:
+            warnings.append(stall_warn)
+        if stall_abort and not abort_reason:
+            abort_reason = stall_abort
 
         entry = ActionEntry(
             turn=turn,
@@ -189,7 +207,7 @@ class ActionLedger:
     def _check_command_thrash(
         self, command: str, output: str, is_error: bool
     ) -> tuple[str | None, str, str]:
-        failed = is_error or _output_indicates_nonzero_exit(output)
+        failed = is_error or _output_indicates_failure(output)
         if not failed:
             self._last_cmd_fail_sig = None
             self._consecutive_cmd_fails = 0
@@ -221,6 +239,45 @@ class ActionLedger:
                 "",
             )
         return sig, "", ""
+
+    def _check_stall_and_rewrites(
+        self, tool_name: str, target: str, turn: int, is_error: bool
+    ) -> tuple[str, str]:
+        if tool_name in READ_ONLY_TOOLS:
+            if turn != self._last_read_turn:
+                self._consecutive_read_turns += 1
+                self._last_read_turn = turn
+            if self._consecutive_read_turns >= READ_STALL_ABORT_TURNS:
+                return (
+                    "",
+                    f"Aborted: stalled in {self._consecutive_read_turns} consecutive "
+                    "read-only turns without making edits or running checks.",
+                )
+            if self._consecutive_read_turns == READ_STALL_WARN_TURNS:
+                return (
+                    f"[Loop warning: {self._consecutive_read_turns} consecutive read-only turns "
+                    "without making edits or running checks. Apply your fix or wrap up now.]",
+                    "",
+                )
+            return "", ""
+
+        self._consecutive_read_turns = 0
+        self._last_read_turn = -1
+        if tool_name == "write_file" and not is_error and target:
+            count = self._full_rewrites.get(target, 0) + 1
+            self._full_rewrites[target] = count
+            if count >= REWRITE_ABORT_COUNT:
+                return (
+                    "",
+                    f"Aborted: rewrote '{target}' from scratch {count} times without resolving the issue.",
+                )
+            if count == REWRITE_WARN_COUNT:
+                return (
+                    f"[Loop warning: Rewrote '{target}' from scratch {count} times. "
+                    "Use targeted edit_file/replace_lines or rethink your approach.]",
+                    "",
+                )
+        return "", ""
 
 
 def _detect_sig_loop(tool_name: str, recent_sigs: list[tuple[str, str]]) -> str:
@@ -274,9 +331,13 @@ def _hash_project_file(project_root: Path, rel_path: str) -> str | None:
     return hashlib.sha256(resolved.read_bytes()).hexdigest()[:16]
 
 
-def _output_indicates_nonzero_exit(output: str) -> bool:
+def _output_indicates_failure(output: str) -> bool:
     first = (output.splitlines()[0] if output else "").strip().lower()
-    return first.startswith("exit code:") and not first.startswith("exit code: 0")
+    if first.startswith(("exit_code:", "exit code:")) and not first.startswith(
+        ("exit_code: 0", "exit code: 0")
+    ):
+        return True
+    return bool(_FAILURE_MARKER_RE.search(output))
 
 
 def _hash_command_failure(command: str, output: str) -> str:

@@ -117,21 +117,21 @@ def run_tool_loop(
                 on_thought=observer.on_thought if observer else None,
                 on_text=observer.on_text if observer else None,
             )
-        except RepetitionLoopError:
+        except RepetitionLoopError as exc:
             if repetition_recoveries < MAX_REPETITION_RECOVERIES and turn < max_turns:
                 repetition_recoveries += 1
                 messages.append(
                     Message(
                         role="user",
                         content=(
-                            "[System notice: Your previous turn entered a repetition loop and "
-                            "was aborted. Skip long deliberation and make one concrete tool call "
+                            f"[System notice: Your previous turn was aborted ({exc}). "
+                            "Skip long deliberation and make one concrete tool call "
                             "or provide your final summary now.]"
                         ),
                     )
                 )
                 continue
-            return _finish("Aborted: model entered a repetition loop.", turns=turn, exhausted=True)
+            return _finish(f"Aborted: {exc}", turns=turn, exhausted=True)
         finally:
             if observer:
                 observer.on_step_end()

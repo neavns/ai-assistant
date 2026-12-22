@@ -131,3 +131,39 @@ def test_task_review_brief_lists_remaining_tasks_as_out_of_scope(tmp_path: Path)
     assert "Remaining Plan Tasks" in seen_prompts[0]
     assert "T2" in seen_prompts[0]
     assert "do NOT reject T1 for these" in seen_prompts[0]
+
+
+def test_truncated_diff_fallback_omits_truncated_diff_from_verdict_prompt(tmp_path: Path) -> None:
+    seen_prompts: list[str] = []
+
+    class _CapturingClient(_ScriptedClient):
+        def generate(self, messages, **kwargs):
+            seen_prompts.append(messages[0].content)
+            return super().generate(messages, **kwargs)
+
+    plan = Plan(objective="Fix app", tasks=[TaskSpec(id="T1", description="Fix script.js")])
+    approved = ReviewVerdict(approved=True, summary="Verified via full file inspection.")
+    client = _CapturingClient(
+        [
+            LLMResponse(model="m", text="Inspected all files; everything looks good."),
+            LLMResponse(model="m", text=approved.model_dump_json(), parsed=approved),
+        ]
+    )
+    reviewer = ReviewerAgent(config=AgentConfig(project_root=tmp_path), client=client)
+    trunc_diff = DiffSummary(
+        unified_diff="--- a/script.js\n...[truncated 2000 chars]",
+        changed_files=["script.js", "style.css"],
+        deleted_files=[],
+        truncated=True,
+    )
+
+    verdict, _, _, llm_calls = reviewer.review_final(
+        "Fix app", plan, {"T1": "Done"}, diff_summary=trunc_diff, verify_output="Syntax checks: OK"
+    )
+
+    assert verdict.approved is True
+    assert llm_calls == 2
+    verdict_prompt = seen_prompts[-1]
+    assert "## Changed Files\nscript.js, style.css" in verdict_prompt
+    assert "## Inspection Findings" in verdict_prompt
+    assert "[truncated 2000 chars]" not in verdict_prompt

@@ -91,3 +91,11 @@ def test_edit_file_hints_closest_line_and_line_number_prefix(tmp_path: Path) -> 
 
     prefixed = edit_file(tmp_path, "app.py", "1: def compute_total(items):", "pass")
     assert "Do not include line-number prefixes" in prefixed
+
+
+def test_edit_file_validates_non_empty_old_text_and_string_new_text(tmp_path: Path) -> None:
+    write_file(tmp_path, "app.py", "x = 1\n")
+    err1 = edit_file(tmp_path, "app.py", None, "x = 2\n")  # type: ignore[arg-type]
+    assert err1 == "Error: 'old_text' must be a non-empty string."
+    err2 = edit_file(tmp_path, "app.py", "x = 1\n", None)  # type: ignore[arg-type]
+    assert err2 == "Error: 'new_text' must be a string."

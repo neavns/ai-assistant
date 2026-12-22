@@ -71,16 +71,16 @@ def test_repeated_command_failures_warn_then_abort_and_reset_on_success(tmp_path
     target = tmp_path / "app.py"
     target.write_text("x = 0\n", encoding="utf-8")
     ledger = ActionLedger(project_root=tmp_path)
-    out = "Exit code: 1\nFAILED test_a.py::test_x - AssertionError in 0.12s"
-    out_diff_time = "Exit code: 1\nFAILED test_a.py::test_x - AssertionError in 0.45s"
+    out = "exit_code: 1\nFAILED test_a.py::test_x - AssertionError in 0.12s"
+    out_diff_time = "exit_code: 1\nFAILED test_a.py::test_x - AssertionError in 0.45s"
 
     # Interleave distinct edits so exact A->A repeat does not trigger; command thrash should.
     for idx, cmd_out in enumerate((out, out_diff_time, out), start=1):
         target.write_text(f"x = {idx}\n", encoding="utf-8")
         ledger.record(
             turn=idx * 2 - 1,
-            tool_name="write_file",
-            args={"path": "app.py", "content": f"x = {idx}\n"},
+            tool_name="edit_file",
+            args={"path": "app.py", "old_text": "a", "new_text": f"x = {idx}"},
             output="ok",
             is_error=False,
         )
@@ -89,7 +89,7 @@ def test_repeated_command_failures_warn_then_abort_and_reset_on_success(tmp_path
             tool_name="execute_command",
             args={"command": "pytest"},
             output=cmd_out,
-            is_error=True,
+            is_error=False,
         )
         if idx < 3:
             assert fb.warning == ""
@@ -102,8 +102,8 @@ def test_repeated_command_failures_warn_then_abort_and_reset_on_success(tmp_path
     target.write_text("x = 99\n", encoding="utf-8")
     ledger.record(
         turn=7,
-        tool_name="write_file",
-        args={"path": "app.py", "content": "x = 99\n"},
+        tool_name="edit_file",
+        args={"path": "app.py", "old_text": "a", "new_text": "x = 99"},
         output="ok",
         is_error=False,
     )
@@ -111,34 +111,85 @@ def test_repeated_command_failures_warn_then_abort_and_reset_on_success(tmp_path
         turn=8,
         tool_name="execute_command",
         args={"command": "pytest"},
-        output="Exit code: 0\n1 passed",
+        output="exit_code: 0\n1 passed",
         is_error=False,
     )
     assert fb_ok.warning == ""
     assert not fb_ok.should_abort
 
-    # 4 consecutive identical failures (interleaved with edits) -> abort
+    # 4 consecutive identical failures with exit_code: 0 + Error marker (like custom JS test script) -> abort
+    js_fail = "exit_code: 0\nstdout:\n✗ Grid renders\n  Error: style.setProperty is not a function"
     for idx in range(1, 5):
         target.write_text(f"x = {10 + idx}\n", encoding="utf-8")
         ledger.record(
             turn=8 + idx * 2 - 1,
-            tool_name="write_file",
-            args={"path": "app.py", "content": f"x = {10 + idx}\n"},
+            tool_name="edit_file",
+            args={"path": "app.py", "old_text": "a", "new_text": f"x = {10 + idx}"},
             output="ok",
             is_error=False,
         )
         _, fb = ledger.record(
             turn=8 + idx * 2,
             tool_name="execute_command",
-            args={"command": "pytest"},
-            output=out,
-            is_error=True,
+            args={"command": "node test.js"},
+            output=js_fail,
+            is_error=False,
         )
         if idx < 4:
             assert not fb.should_abort
         else:
             assert fb.should_abort is True
             assert "failed 4 times" in fb.abort_reason
+
+
+def test_read_only_stall_warns_at_6_and_aborts_at_9(tmp_path: Path) -> None:
+    ledger = ActionLedger(project_root=tmp_path)
+    # Parallel reads in turn 1 count as a single turn
+    ledger.record(turn=1, tool_name="read_file", args={"path": "a.py"}, output="a", is_error=False)
+    ledger.record(turn=1, tool_name="read_file", args={"path": "b.py"}, output="b", is_error=False)
+
+    for turn in range(2, 10):
+        _, fb = ledger.record(
+            turn=turn,
+            tool_name="search_files",
+            args={"pattern": f"sym_{turn}"},
+            output="(no matches)",
+            is_error=False,
+        )
+        if turn < 6:
+            assert fb.warning == ""
+            assert not fb.should_abort
+        elif turn == 6:
+            assert "6 consecutive read-only turns" in fb.warning
+            assert not fb.should_abort
+        elif turn < 9:
+            assert not fb.should_abort
+        else:
+            assert fb.should_abort is True
+            assert "9 consecutive read-only turns" in fb.abort_reason
+
+
+def test_repeated_full_file_rewrites_warn_then_abort(tmp_path: Path) -> None:
+    target = tmp_path / "test.js"
+    ledger = ActionLedger(project_root=tmp_path)
+    for turn in range(1, 6):
+        target.write_text(f"// attempt {turn}\n", encoding="utf-8")
+        _, fb = ledger.record(
+            turn=turn,
+            tool_name="write_file",
+            args={"path": "test.js", "content": f"// attempt {turn}\n"},
+            output="Wrote test.js",
+            is_error=False,
+        )
+        if turn < 4:
+            assert fb.warning == ""
+            assert not fb.should_abort
+        elif turn == 4:
+            assert "Rewrote 'test.js' from scratch 4 times" in fb.warning
+            assert not fb.should_abort
+        else:
+            assert fb.should_abort is True
+            assert "rewrote 'test.js' from scratch 5 times" in fb.abort_reason
 
 
 def test_compact_ledger_renders_hashes_and_reverts(tmp_path: Path) -> None:

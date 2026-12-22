@@ -127,3 +127,21 @@ def test_genai_client_structured_output_sets_schema() -> None:
     sent_config = models_api.calls[0]["config"]
     assert sent_config.response_mime_type == "application/json"
     assert sent_config.response_schema is _SamplePlan
+
+
+def test_genai_client_passes_reasoning_effort_to_thinking_config() -> None:
+    raw = SimpleNamespace(text="ok", usage_metadata=None, parsed=None)
+    models_api = _FakeModelsAPI(raw)
+    fake_sdk = SimpleNamespace(models=models_api)
+
+    cfg_low = AgentConfig(model="gemini-2.5-flash", api_key="k", reasoning_effort="low")
+    GenAIClient(cfg_low, sdk_client=fake_sdk).generate([Message(role="user", content="hi")])
+    tc_low = models_api.calls[0]["config"].thinking_config
+    assert tc_low.thinking_level.value == "LOW"
+    assert tc_low.include_thoughts is True
+
+    cfg_none = AgentConfig(model="gemini-2.5-flash", api_key="k", reasoning_effort="none")
+    GenAIClient(cfg_none, sdk_client=fake_sdk).generate([Message(role="user", content="hi")])
+    tc_none = models_api.calls[1]["config"].thinking_config
+    assert tc_none.include_thoughts is False
+    assert tc_none.thinking_budget == 0

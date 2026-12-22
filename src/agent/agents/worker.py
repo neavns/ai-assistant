@@ -104,10 +104,13 @@ class WorkerAgent:
             prompt_version=PROMPT_VERSION,
             observer=self._observer,
         )
+        summary = loop_result.final_text.strip()
+        if not summary:
+            summary = _fallback_task_summary(task, loop_result.action_summary)
         return TaskResult(
             task_id=task.id,
             success=not loop_result.exhausted,
-            summary=loop_result.final_text,
+            summary=summary,
             turns=loop_result.turns,
             tool_calls_made=loop_result.tool_calls_made,
             usage=loop_result.usage,
@@ -118,3 +121,17 @@ class WorkerAgent:
             compaction_count=loop_result.compaction_count,
             tokens_saved_by_compaction=loop_result.tokens_saved_by_compaction,
         )
+
+
+def _fallback_task_summary(task: TaskSpec, action_summary: list[str]) -> str:
+    """Build a concise summary when a model finishes with empty content (e.g. thought-only turn)."""
+    modified: list[str] = []
+    for line in action_summary:
+        for tool in ("write_file(", "edit_file(", "replace_lines("):
+            if tool in line:
+                target = line.split(tool, 1)[1].split(")", 1)[0].strip()
+                if target and target not in modified:
+                    modified.append(target)
+    if modified:
+        return f"{task.description} (updated: {', '.join(modified)})"
+    return task.description

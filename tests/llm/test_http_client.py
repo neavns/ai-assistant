@@ -223,3 +223,34 @@ def test_http_client_aborts_on_runaway_paraphrased_thought_length() -> None:
 
     with pytest.raises(RepetitionLoopError):
         client.generate([Message(role="user", content="Do task")], on_thought=lambda _: None)
+
+
+def test_http_client_sends_reasoning_effort_and_omits_frequency_penalty_by_default() -> None:
+    captured: list[dict[str, Any]] = []
+
+    def fake_transport(req: urllib.request.Request, timeout: int) -> _FakeHTTPResponse:
+        assert req.data is not None
+        captured.append(json.loads(req.data.decode("utf-8")))
+        return _FakeHTTPResponse(
+            json.dumps({"choices": [{"message": {"role": "assistant", "content": "ok"}}]}).encode(
+                "utf-8"
+            )
+        )
+
+    cfg = AgentConfig(
+        provider="local",
+        model="gemma4:e4b",
+        base_url="http://10.0.0.5:11434/v1",
+        temperature=0.4,
+        reasoning_effort="medium",
+    )
+    client = HTTPLLMClient(cfg, transport=fake_transport)
+    client.generate([Message(role="user", content="Code")])
+
+    assert captured[0]["temperature"] == 0.4
+    assert captured[0]["reasoning_effort"] == "medium"
+    assert "frequency_penalty" not in captured[0]
+
+    cfg_pen = cfg.model_copy(update={"frequency_penalty": 0.1})
+    HTTPLLMClient(cfg_pen, transport=fake_transport).generate([Message(role="user", content="Code")])
+    assert captured[1]["frequency_penalty"] == 0.1

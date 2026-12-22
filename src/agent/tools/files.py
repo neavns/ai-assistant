@@ -64,6 +64,10 @@ def edit_file(
     new_text: str,
 ) -> str:
     """Replace an exact occurrence of old_text with new_text in an existing file."""
+    if not isinstance(old_text, str) or not old_text:
+        return "Error: 'old_text' must be a non-empty string."
+    if not isinstance(new_text, str):
+        return "Error: 'new_text' must be a string."
     target = resolve_safe_path(project_root, path)
     if not target.is_file():
         return f"Error: File not found: {path}"

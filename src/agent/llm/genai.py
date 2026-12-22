@@ -62,6 +62,7 @@ def _build_config(
     response_schema: type[BaseModel] | None,
     tools: Sequence[ToolSpec] | None,
     include_thoughts: bool,
+    reasoning_effort: str | None = None,
 ) -> types.GenerateContentConfig | None:
     """Build GenerateContentConfig for system prompt, tools, thinking, and schema."""
     kwargs: dict[str, Any] = {}
@@ -70,6 +71,15 @@ def _build_config(
     if response_schema is not None:
         kwargs["response_mime_type"] = "application/json"
         kwargs["response_schema"] = response_schema
+    elif reasoning_effort == "none":
+        kwargs["thinking_config"] = types.ThinkingConfig(
+            include_thoughts=False, thinking_budget=0
+        )
+    elif reasoning_effort is not None:
+        kwargs["thinking_config"] = types.ThinkingConfig(
+            include_thoughts=include_thoughts,
+            thinking_level=reasoning_effort.upper(),  # type: ignore[arg-type]
+        )
     elif include_thoughts:
         kwargs["thinking_config"] = types.ThinkingConfig(include_thoughts=True)
     if tools:
@@ -137,6 +147,7 @@ class GenAIClient:
             )
         self._model = config.model
         self._show_thinking = config.show_thinking
+        self._reasoning_effort = config.reasoning_effort
         self._client = sdk_client or genai.Client(api_key=config.api_key)
 
     def generate(
@@ -156,6 +167,7 @@ class GenAIClient:
             response_schema=response_schema,
             tools=tools,
             include_thoughts=self._show_thinking,
+            reasoning_effort=self._reasoning_effort,
         )
         start = time.perf_counter()
         use_stream = (

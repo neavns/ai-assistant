@@ -522,7 +522,16 @@ class OrchestratorAgent:
         final_review: ReviewVerdict | None, usage: TokenUsage, latency: float,
         counters: _RunCounters,
     ) -> WorkflowResult:
-        summary = "\n".join(f"- **{tr.task_id}**: {tr.summary}" for tr in results)
+        task_map = {t.id: t.description for t in plan.tasks}
+        lines: list[str] = []
+        for tr in results:
+            desc = (
+                tr.summary.strip()
+                or (tr.review_verdict.summary.strip() if tr.review_verdict else "")
+                or task_map.get(tr.task_id, "Completed.")
+            )
+            lines.append(f"- **{tr.task_id}**: {desc}")
+        summary = "\n".join(lines)
         return WorkflowResult(
             state=machine.state, objective=plan.objective, plan=plan,
             task_results=results, final_review=final_review, summary=summary,

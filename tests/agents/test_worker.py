@@ -68,3 +68,28 @@ def test_worker_starts_fresh_per_task_and_writes_files(tmp_path: Path) -> None:
     # Second task starts with a fresh 1-message history containing T1's summary.
     assert len(client.seen_messages[2]) == 1
     assert "Created greet.py" in client.seen_messages[2][0].content
+
+
+def test_worker_populates_fallback_summary_when_model_returns_empty_text(tmp_path: Path) -> None:
+    plan = Plan(
+        objective="Fix theme",
+        tasks=[TaskSpec(id="T1", description="Fix dark theme styles in style.css")],
+    )
+    client = _ScriptedClient(
+        [
+            LLMResponse(
+                model="qwen3.5-9b",
+                tool_calls=[
+                    ToolCall(name="write_file", args={"path": "style.css", "content": "body {}\n"})
+                ],
+            ),
+            # Reasoning model finishes in thoughts with empty final text
+            LLMResponse(model="qwen3.5-9b", thoughts="All done!", text=""),
+        ]
+    )
+    worker = WorkerAgent(config=AgentConfig(project_root=tmp_path), client=client)
+
+    res = worker.execute_task(plan.tasks[0], plan, {})
+    assert res.success is True
+    assert "Fix dark theme styles in style.css" in res.summary
+    assert "style.css" in res.summary

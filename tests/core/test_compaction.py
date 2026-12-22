@@ -153,3 +153,18 @@ def test_stage2_aborts_if_savings_below_floor() -> None:
     # Anti-thrash disabled further Stage 2 calls for this loop
     controller.maybe_compact(msgs, turn=10, latest_input_tokens=1_600, client=client)
     assert client.calls == 1
+
+
+def test_stage1_does_not_compact_when_headroom_is_large() -> None:
+    msgs = [
+        Message(role="user", content="Work"),
+        *_pair("c1", "read_file", {"path": "a.py"}, "x" * 12_000),
+        *_pair("c2", "read_file", {"path": "a.py"}, "x" * 12_000),
+    ]
+    client = _CheckpointClient(CompactionCheckpoint(goal="Work"))
+    controller = CompactionController(context_window=100_000, micro_prune_threshold=0.60)
+
+    # 6,000 tokens is only 6% of 100k — must NOT trigger Stage 1 or touch messages
+    events = controller.maybe_compact(msgs, turn=2, latest_input_tokens=6_000, client=client)
+    assert events == []
+    assert msgs[2].tool_results[0].output == "x" * 12_000

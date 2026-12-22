@@ -37,7 +37,10 @@ def build_role_clients(config: AgentConfig) -> RoleClients:
             role_cfg.model,
             role_cfg.base_url,
             role_cfg.temperature,
+            role_cfg.frequency_penalty,
             role_cfg.max_tokens,
+            role_cfg.reasoning_effort,
+            role_cfg.max_thought_chars,
         )
         if key not in cache:
             cache[key] = build_client(role_cfg)
