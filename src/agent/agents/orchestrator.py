@@ -26,6 +26,7 @@ from agent.core.schemas import (
     WorkflowResult,
     add_usage,
 )
+from agent.core.skills import format_skills_brief, select_skills
 from agent.core.state import InvalidPlanError, WorkflowMachine, WorkflowState
 from agent.llm.base import LLMClient, TokenUsage
 from agent.persistence.store import ProjectStore
@@ -121,6 +122,13 @@ class OrchestratorAgent:
         repo_map, repo_is_empty = build_repo_map(
             self._config.project_root, max_chars=self._config.max_output_chars
         )
+        skills_brief = format_skills_brief(
+            select_skills(
+                user_request=request_text,
+                repo_map=repo_map,
+                project_root=self._config.project_root,
+            )
+        )
 
         self._set_state(machine, WorkflowState.UNDERSTANDING, "Understanding request...")
         request_kind = "follow_up" if project_brief else "new_task"
@@ -160,8 +168,8 @@ class OrchestratorAgent:
             plan, u2, l2, c2 = create_plan(
                 user_request=request_text, inspection=inspection,
                 prior_summaries=prior_summaries, client=self._client,
-                repo_map=repo_map, project_brief=project_brief, request_kind=request_kind,
-                telemetry=self._telemetry, transcript=self._transcript,
+                repo_map=repo_map, project_brief=project_brief, skills_brief=skills_brief,
+                request_kind=request_kind, telemetry=self._telemetry, transcript=self._transcript,
             )
             counters.add(1, c2)
             counters.add_role_cost(self._config.for_role("orchestrator"), u2)
@@ -208,7 +216,8 @@ class OrchestratorAgent:
                 )
             return no_task_result
         result = self._run_execution_and_review(
-            machine, request_text, plan, total_usage, total_latency, project_brief, counters
+            machine, request_text, plan, total_usage, total_latency, project_brief, counters,
+            skills_brief=skills_brief,
         )
         result.estimated_cost_usd = counters.cost_usd
         if result.task_results:
@@ -236,6 +245,8 @@ class OrchestratorAgent:
         total_latency: float,
         project_brief: str,
         counters: _RunCounters,
+        *,
+        skills_brief: str = "",
     ) -> WorkflowResult:
         """Execute tasks with task-level review, then run final acceptance review."""
         workflow_snap = capture_snapshot(self._config.project_root)
@@ -278,6 +289,7 @@ class OrchestratorAgent:
                 project_brief, counters,
                 user_request=user_request if single_root_task else None,
                 final_check=single_root_task,
+                skills_brief=skills_brief,
             )
             if not ok:
                 return WorkflowResult(
@@ -359,6 +371,7 @@ class OrchestratorAgent:
         *,
         user_request: str | None = None,
         final_check: bool = False,
+        skills_brief: str = "",
     ) -> tuple[bool, TokenUsage, float, str]:
         """Run all tasks in plan sequentially, with optional task-level review/rework."""
         total_tasks = len(plan.tasks)
@@ -372,7 +385,7 @@ class OrchestratorAgent:
 
             result, u_task, l_task = self._execute_and_review_task(
                 machine, task, plan, project_brief, counters,
-                user_request=user_request, final_check=final_check,
+                user_request=user_request, final_check=final_check, skills_brief=skills_brief,
             )
             all_results.append(result)
             total_usage, total_latency = add_usage(total_usage, u_task), total_latency + l_task
@@ -395,11 +408,13 @@ class OrchestratorAgent:
         *,
         user_request: str | None = None,
         final_check: bool = False,
+        skills_brief: str = "",
     ) -> tuple[TaskResult, TokenUsage, float]:
         """Run worker on a task with pre-task snapshot, 1-shot diff review, and selective rollback."""
         task_snap = capture_snapshot(self._config.project_root)
         result = self._worker.execute_task(
-            task, plan, machine.completed_summaries, project_brief=project_brief
+            task, plan, machine.completed_summaries, project_brief=project_brief,
+            skills_brief=skills_brief,
         )
         counters.add(result.turns)
         counters.add_role_cost(self._config.for_role("worker"), result.usage)
@@ -425,6 +440,7 @@ class OrchestratorAgent:
                     "the essential edits and checks."
                 ),
                 project_brief=project_brief,
+                skills_brief=skills_brief,
             )
             counters.add(retry_res.turns)
             counters.add_role_cost(self._config.for_role("worker"), retry_res.usage)
@@ -494,6 +510,7 @@ class OrchestratorAgent:
                 task, plan, machine.completed_summaries,
                 feedback=format_review_feedback(verdict),
                 project_brief=project_brief,
+                skills_brief=skills_brief,
             )
             counters.add(rework.turns)
             counters.add_role_cost(self._config.for_role("worker"), rework.usage)

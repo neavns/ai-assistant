@@ -93,3 +93,25 @@ def test_worker_populates_fallback_summary_when_model_returns_empty_text(tmp_pat
     assert res.success is True
     assert "Fix dark theme styles in style.css" in res.summary
     assert "style.css" in res.summary
+
+
+def test_worker_prompt_includes_shared_contract_and_skills_brief(tmp_path: Path) -> None:
+    plan = Plan(
+        objective="Build Minesweeper",
+        shared_contract=["DOM IDs: #game-board, #theme-toggle", "CSS classes: .cell, .cell.revealed"],
+        tasks=[TaskSpec(id="T1", description="Implement board")],
+    )
+    client = _ScriptedClient([LLMResponse(model="m", text="Done.")])
+    worker = WorkerAgent(config=AgentConfig(project_root=tmp_path), client=client)
+
+    worker.execute_task(
+        plan.tasks[0],
+        plan,
+        {},
+        skills_brief="# Web App Checklist\n- Wire click handlers.",
+    )
+    prompt = client.seen_messages[0][0].content
+    assert "## Shared Interface Contract" in prompt
+    assert "#game-board" in prompt
+    assert "## Domain Checklist" in prompt
+    assert "Wire click handlers." in prompt

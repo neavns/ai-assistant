@@ -104,6 +104,9 @@ class TerminalUI:
     if plan.acceptance_criteria:
       criteria = "\n".join(f"  • {item}" for item in plan.acceptance_criteria)
       self._console.print(f"[dim]Acceptance criteria:\n{criteria}[/dim]")
+    if plan.shared_contract:
+      contract = "\n".join(f"  • {item}" for item in plan.shared_contract)
+      self._console.print(f"[dim]Shared contract:\n{contract}[/dim]")
 
   def on_task_start(self, task: TaskSpec, index: int, total: int) -> None:
     """Print a clear visual divider when a worker begins a task."""

@@ -18,12 +18,20 @@ def _build_task_prompt(
     completed_summaries: dict[str, str],
     feedback: str | None = None,
     project_brief: str = "",
+    skills_brief: str = "",
 ) -> str:
     """Build a self-contained prompt for a fresh-context worker execution."""
     sections = [
         f"## Objective\n{plan.objective}",
         f"## Assigned Task ({task.id})\n{task.description}",
     ]
+    if plan.shared_contract:
+        contract = "\n".join(f"- {item}" for item in plan.shared_contract)
+        sections.append(
+            f"## Shared Interface Contract (MUST match exactly across all files)\n{contract}"
+        )
+    if skills_brief:
+        sections.append(f"## Domain Checklist\n{skills_brief}")
     if project_brief:
         sections.append(
             "## Historical Project Context (background only — current task and actual files "
@@ -80,10 +88,16 @@ class WorkerAgent:
         *,
         feedback: str | None = None,
         project_brief: str = "",
+        skills_brief: str = "",
     ) -> TaskResult:
         """Run one task with a brand-new message history."""
         prompt = _build_task_prompt(
-            task, plan, completed_summaries, feedback=feedback, project_brief=project_brief
+            task,
+            plan,
+            completed_summaries,
+            feedback=feedback,
+            project_brief=project_brief,
+            skills_brief=skills_brief,
         )
         messages = [Message(role="user", content=prompt)]
         loop_result = run_tool_loop(

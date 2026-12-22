@@ -167,3 +167,29 @@ def test_truncated_diff_fallback_omits_truncated_diff_from_verdict_prompt(tmp_pa
     assert "## Changed Files\nscript.js, style.css" in verdict_prompt
     assert "## Inspection Findings" in verdict_prompt
     assert "[truncated 2000 chars]" not in verdict_prompt
+
+
+def test_reviewer_includes_shared_contract_in_review_brief(tmp_path: Path) -> None:
+    seen_prompts: list[str] = []
+
+    class _CapturingClient(_ScriptedClient):
+        def generate(self, messages, **kwargs):
+            seen_prompts.append(messages[0].content)
+            return super().generate(messages, **kwargs)
+
+    plan = Plan(
+        objective="Build game",
+        shared_contract=["DOM IDs: #game-board, #difficulty"],
+        tasks=[TaskSpec(id="T1", description="Create index.html")],
+    )
+    approved = ReviewVerdict(approved=True, summary="Matches contract.")
+    client = _CapturingClient(
+        [LLMResponse(model="m", text=approved.model_dump_json(), parsed=approved)]
+    )
+    reviewer = ReviewerAgent(config=AgentConfig(project_root=tmp_path), client=client)
+    diff = DiffSummary(unified_diff="+<div id='game-board'></div>", changed_files=["index.html"], deleted_files=[])
+
+    verdict, _, _, _ = reviewer.review_task(plan.tasks[0], plan, "Done", diff_summary=diff)
+    assert verdict.approved is True
+    assert "## Shared Interface Contract" in seen_prompts[0]
+    assert "#game-board" in seen_prompts[0]

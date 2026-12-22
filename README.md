@@ -112,6 +112,7 @@ make dashboard
 
 ## Design Docs & ADRs
 
+- [architecture.md](./architecture.md) — Visual Mermaid architecture diagrams (agents, sequence, tool loop, state machine, storage)
 - [plan.md](./plan.md) — Core multi-agent architecture and Phases 1–6 roadmap
 - [harness-plan.md](./harness-plan.md) — Local-model reliability, diff-based review, and role routing
 - [context-plan.md](./context-plan.md) — Verbatim transcripts, Action Ledger, and two-stage compaction

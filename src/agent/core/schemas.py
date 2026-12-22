@@ -77,6 +77,13 @@ class Plan(BaseModel):
     needs_clarification: bool = False
     clarification_question: str | None = None
     acceptance_criteria: list[str] = Field(default_factory=list)
+    shared_contract: list[str] = Field(
+        default_factory=list,
+        description=(
+            "Exact cross-file contract shared by all Workers and Reviewer: filenames, "
+            "DOM IDs, CSS class names, exported functions/schemas, and core user interactions"
+        ),
+    )
     tasks: list[TaskSpec] = Field(default_factory=list)
 
 

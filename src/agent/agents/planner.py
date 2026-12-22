@@ -119,6 +119,7 @@ def create_plan(
     client: LLMClient,
     repo_map: str = "",
     project_brief: str = "",
+    skills_brief: str = "",
     request_kind: str = "new_task",
     telemetry: TelemetryLogger | None = None,
     transcript: TranscriptLogger | None = None,
@@ -129,6 +130,8 @@ def create_plan(
         parts.append(f"## Project File Tree\n{repo_map}")
     if project_brief:
         parts.append(f"## Persisted Project Context\n{project_brief}")
+    if skills_brief:
+        parts.append(f"## Domain Guidelines\n{skills_brief}")
     if prior_summaries:
         parts.append("## Recent Session Work\n" + "\n".join(f"- {s}" for s in prior_summaries))
     parts.append(f"## Codebase Inspection\n{inspection}")

@@ -1,6 +1,6 @@
 """Versioned prompt templates for the Orchestrator agent."""
 
-PROMPT_VERSION = "1.9"
+PROMPT_VERSION = "2.0"
 
 INTENT_SYSTEM_PROMPT = (
     "You triage the user's message before inspecting the codebase or creating a plan.\n\n"
@@ -40,7 +40,13 @@ PLAN_SYSTEM_PROMPT = (
     "- Each task must have a clear description and valid `dependencies` referencing ONLY earlier "
     "task IDs defined in THIS plan (never reference task IDs from previous runs or recent changes; "
     "use an empty list `[]` when a task has no dependencies).\n"
-    "- Include clear, testable `acceptance_criteria`.\n"
+    "- Include clear, testable `acceptance_criteria`. When the user gives a short/high-level "
+    "request (e.g., 'create a minesweeper clone' or 'build a todo app'), expand it into concrete "
+    "end-to-end user interactions (all click/input handlers, core game/app rules, reset/state "
+    "transitions, win/loss or edge cases) so nothing essential is omitted.\n"
+    "- Always populate `shared_contract` when multiple files or tasks interact: list exact "
+    "filenames, DOM element IDs, CSS class names, option values, exported function/API names, "
+    "and core interaction contracts so every Worker and Reviewer uses the exact same names.\n"
     "- Only set `needs_clarification=true` if the request is genuinely too ambiguous to proceed; "
     "for straightforward coding requests, make reasonable defaults and produce tasks.\n"
     "- Do not over-fragment cohesive small changes: a small 2-3 file static web app (HTML + CSS + JS) "

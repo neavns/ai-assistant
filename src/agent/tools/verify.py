@@ -11,6 +11,7 @@ from pathlib import Path
 
 from agent.tools.safety import is_excluded_path
 from agent.tools.shell import execute_command
+from agent.tools.web_verify import check_web_contracts
 
 JS_EXTENSIONS = {".js", ".mjs", ".cjs"}
 AUTO_VERIFY_TIMEOUT = 30
@@ -118,6 +119,13 @@ def run_auto_verify(
         sections.append("Syntax errors:\n" + "\n".join(syntax_issues))
     elif changed_files:
         sections.append(f"Syntax checks: OK ({len(changed_files)} file(s))")
+
+    web_issues = check_web_contracts(root, changed_files=changed_files)
+    if web_issues:
+        sections.append(
+            "Cross-file web contract warnings:\n"
+            + "\n".join(f"- {issue}" for issue in web_issues)
+        )
 
     test_cmd = _detect_test_command(root)
     if test_cmd:

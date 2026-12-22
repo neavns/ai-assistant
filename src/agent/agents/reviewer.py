@@ -84,10 +84,15 @@ class ReviewerAgent:
             if final_check or not later_tasks
             else "## Overall Plan Acceptance Criteria (spans all tasks — only verify what applies to this task)"
         )
+        contract_section = ""
+        if plan.shared_contract:
+            contract = "\n".join(f"- {c}" for c in plan.shared_contract)
+            contract_section = f"\n\n## Shared Interface Contract\n{contract}"
         brief = (
             f"{req_section}"
             f"## Objective\n{plan.objective}\n\n"
             f"## Assigned Task to Verify ({task.id})\n{task.description}"
+            f"{contract_section}"
             f"{later_section}\n\n"
             f"{criteria_heading}\n{criteria}\n\n"
             f"## Worker Summary\n{worker_summary}"
@@ -114,9 +119,14 @@ class ReviewerAgent:
         """Verify the entire completed implementation against acceptance criteria."""
         criteria = "\n".join(f"- {c}" for c in plan.acceptance_criteria) or "(none)"
         work = "\n".join(f"- **{tid}**: {s}" for tid, s in completed_summaries.items())
+        contract_section = ""
+        if plan.shared_contract:
+            contract = "\n".join(f"- {c}" for c in plan.shared_contract)
+            contract_section = f"\n\n## Shared Interface Contract\n{contract}"
         brief = (
             f"## Original User Request\n{user_request}\n\n"
-            f"## Objective\n{plan.objective}\n\n"
+            f"## Objective\n{plan.objective}"
+            f"{contract_section}\n\n"
             f"## Acceptance Criteria\n{criteria}\n\n"
             f"## Completed Tasks\n{work}"
         )
